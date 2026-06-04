@@ -30,6 +30,25 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+API_KEY_FILE = Path(__file__).parent / "api_key.txt"
+
+
+def has_moonshot_api_key() -> bool:
+    """检查环境变量或本地密钥文件中是否配置了MOONSHOT_API_KEY。"""
+    if os.getenv("MOONSHOT_API_KEY"):
+        return True
+
+    if not API_KEY_FILE.exists():
+        return False
+
+    content = API_KEY_FILE.read_text(encoding="utf-8").strip()
+    if not content or "请在这里填写" in content:
+        return False
+    if content.startswith("MOONSHOT_API_KEY="):
+        content = content.split("=", 1)[1].strip().strip('"').strip("'")
+
+    return bool(content)
+
 class RecipeRAGSystem:
     """食谱RAG系统主类"""
 
@@ -51,8 +70,8 @@ class RecipeRAGSystem:
             raise FileNotFoundError(f"数据路径不存在: {self.config.data_path}")
 
         # 检查API密钥
-        if not os.getenv("MOONSHOT_API_KEY"):
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量")
+        if not has_moonshot_api_key():
+            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/C8/api_key.txt 中填写")
     
     def initialize_system(self):
         """初始化所有模块"""
@@ -73,7 +92,6 @@ class RecipeRAGSystem:
         print("🤖 初始化生成集成模块...")
         self.generation_module = GenerationIntegrationModule(
             model_name=self.config.llm_model,
-            temperature=self.config.temperature,
             max_tokens=self.config.max_tokens
         )
 

@@ -15,13 +15,12 @@ class RAGConfig:
 
     # 模型配置
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
-    llm_model: str = "kimi-k2-0711-preview"
+    llm_model: str = "kimi-k2.5"
 
     # 检索配置
     top_k: int = 3
 
     # 生成配置
-    temperature: float = 0.1
     max_tokens: int = 2048
 
     def __post_init__(self):
@@ -41,7 +40,6 @@ class RAGConfig:
             'embedding_model': self.embedding_model,
             'llm_model': self.llm_model,
             'top_k': self.top_k,
-            'temperature': self.temperature,
             'max_tokens': self.max_tokens
         }
 

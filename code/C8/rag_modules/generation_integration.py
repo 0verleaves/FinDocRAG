@@ -4,7 +4,8 @@
 
 import os
 import logging
-from typing import List
+from pathlib import Path
+from typing import Any, Dict, List
 
 from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_community.chat_models.moonshot import MoonshotChat
@@ -14,20 +15,61 @@ from langchain_core.output_parsers import StrOutputParser
 
 logger = logging.getLogger(__name__)
 
+API_KEY_FILE = Path(__file__).resolve().parents[1] / "api_key.txt"
+KIMI_FIXED_PARAMS = {
+    "temperature",
+    "top_p",
+    "n",
+    "presence_penalty",
+    "frequency_penalty",
+}
+
+
+def load_moonshot_api_key() -> str:
+    """优先读取环境变量，其次读取C8目录下的本地密钥文件。"""
+    api_key = os.getenv("MOONSHOT_API_KEY")
+    if api_key:
+        return api_key
+
+    if not API_KEY_FILE.exists():
+        return ""
+
+    content = API_KEY_FILE.read_text(encoding="utf-8").strip()
+    if not content or "请在这里填写" in content:
+        return ""
+
+    if content.startswith("MOONSHOT_API_KEY="):
+        return content.split("=", 1)[1].strip().strip('"').strip("'")
+
+    return content
+
+
+class KimiChat(MoonshotChat):
+    """MoonshotChat wrapper for Kimi K2.5 request parameter constraints."""
+
+    @property
+    def _default_params(self) -> Dict[str, Any]:
+        params = super()._default_params
+        for param_name in KIMI_FIXED_PARAMS:
+            params.pop(param_name, None)
+        extra_body = dict(params.get("extra_body") or {})
+        extra_body["thinking"] = {"type": "disabled"}
+        params["extra_body"] = extra_body
+        return params
+
+
 class GenerationIntegrationModule:
     """生成集成模块 - 负责LLM集成和回答生成"""
     
-    def __init__(self, model_name: str = "kimi-k2-0711-preview", temperature: float = 0.1, max_tokens: int = 2048):
+    def __init__(self, model_name: str = "kimi-k2.5", max_tokens: int = 2048):
         """
         初始化生成集成模块
         
         Args:
             model_name: 模型名称
-            temperature: 生成温度
             max_tokens: 最大token数
         """
         self.model_name = model_name
-        self.temperature = temperature
         self.max_tokens = max_tokens
         self.llm = None
         self.setup_llm()
@@ -36,13 +78,12 @@ class GenerationIntegrationModule:
         """初始化大语言模型"""
         logger.info(f"正在初始化LLM: {self.model_name}")
 
-        api_key = os.getenv("MOONSHOT_API_KEY")
+        api_key = load_moonshot_api_key()
         if not api_key:
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量")
+            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/C8/api_key.txt 中填写")
 
-        self.llm = MoonshotChat(
+        self.llm = KimiChat(
             model=self.model_name,
-            temperature=self.temperature,
             max_tokens=self.max_tokens,
             moonshot_api_key=api_key
         )
