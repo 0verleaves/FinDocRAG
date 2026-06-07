@@ -17,9 +17,16 @@ class RAGConfig:
     # 路径配置
     data_path: str = str(PROJECT_ROOT / "data")
     index_save_path: str = str(CODE_ROOT / "vector_index_pdf")
+    index_manifest_path: str = str(CODE_ROOT / "index_manifests" / "finance_docs_manifest.json")
+    qdrant_path: str = str(CODE_ROOT / "qdrant_storage")
+    qdrant_collection_name: str = "finance_docs"
 
     # 模型配置
-    embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    parser_name: str = "docling"
+    chunk_strategy: str = "docling_hybrid_v1"
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_dimension: int = 1024
+    embedding_device: str = "cpu"
     llm_model: str = "kimi-k2.5"
 
     # 检索配置
@@ -42,7 +49,14 @@ class RAGConfig:
         return {
             'data_path': self.data_path,
             'index_save_path': self.index_save_path,
+            'index_manifest_path': self.index_manifest_path,
+            'qdrant_path': self.qdrant_path,
+            'qdrant_collection_name': self.qdrant_collection_name,
+            'parser_name': self.parser_name,
+            'chunk_strategy': self.chunk_strategy,
             'embedding_model': self.embedding_model,
+            'embedding_dimension': self.embedding_dimension,
+            'embedding_device': self.embedding_device,
             'llm_model': self.llm_model,
             'top_k': self.top_k,
             'max_tokens': self.max_tokens

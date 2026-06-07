@@ -1,135 +1,211 @@
-"""
-索引构建模块
-"""
-
+import json
 import logging
-from typing import List
+from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_qdrant import QdrantVectorStore
+from qdrant_client import QdrantClient
+from qdrant_client.http import models
+
 
 logger = logging.getLogger(__name__)
 
+
 class IndexConstructionModule:
-    """索引构建模块 - 负责向量化和索引构建"""
+    """Build and reuse a local Qdrant dense vector index."""
 
-    def __init__(self, model_name: str = "BAAI/bge-small-zh-v1.5", index_save_path: str = "./vector_index"):
-        """
-        初始化索引构建模块
-
-        Args:
-            model_name: 嵌入模型名称
-            index_save_path: 索引保存路径
-        """
+    def __init__(
+        self,
+        model_name: str = "BAAI/bge-m3",
+        qdrant_path: str = "./qdrant_storage",
+        collection_name: str = "finance_docs",
+        manifest_path: str = "./index_manifests/finance_docs_manifest.json",
+        embedding_dimension: int = 1024,
+        embedding_device: str = "cpu",
+    ):
         self.model_name = model_name
-        self.index_save_path = index_save_path
+        self.qdrant_path = str(Path(qdrant_path).resolve())
+        self.collection_name = collection_name
+        self.manifest_path = Path(manifest_path).resolve()
+        self.embedding_dimension = embedding_dimension
+        self.embedding_device = embedding_device
         self.embeddings = None
-        self.vectorstore = None
+        self.vectorstore: Optional[QdrantVectorStore] = None
+        self.client: Optional[QdrantClient] = None
+        self._last_manifest: Optional[Dict[str, Any]] = None
         self.setup_embeddings()
-    
+
     def setup_embeddings(self):
-        """初始化嵌入模型"""
-        logger.info(f"正在初始化嵌入模型: {self.model_name}")
-        
+        logger.info("Initializing embedding model: %s", self.model_name)
         self.embeddings = HuggingFaceEmbeddings(
             model_name=self.model_name,
-            model_kwargs={'device': 'cpu'},
-            encode_kwargs={'normalize_embeddings': True}
+            model_kwargs={"device": self.embedding_device},
+            encode_kwargs={"normalize_embeddings": True},
         )
-        
-        logger.info("嵌入模型初始化完成")
-    
-    def build_vector_index(self, chunks: List[Document]) -> FAISS:
-        """
-        构建向量索引
-        
-        Args:
-            chunks: 文档块列表
-            
-        Returns:
-            FAISS向量存储对象
-        """
-        logger.info("正在构建FAISS向量索引...")
-        
-        if not chunks:
-            raise ValueError("文档块列表不能为空")
-        
-        # 构建FAISS向量存储
-        self.vectorstore = FAISS.from_documents(
-            documents=chunks,
-            embedding=self.embeddings
+
+    def build_expected_manifest(
+        self,
+        document_records: List[Dict[str, Any]],
+        chunks: List[Document],
+        parser_name: str,
+        chunk_strategy: str,
+    ) -> Dict[str, Any]:
+        file_hashes = {
+            record["relative_path"]: record["file_hash"]
+            for record in sorted(document_records, key=lambda item: item["relative_path"])
+        }
+        return {
+            "parser_name": parser_name,
+            "chunk_strategy": chunk_strategy,
+            "embedding_model": self.model_name,
+            "embedding_dimension": self.embedding_dimension,
+            "embedding_device": self.embedding_device,
+            "vector_db": "qdrant_local",
+            "qdrant_path": self.qdrant_path,
+            "qdrant_collection_name": self.collection_name,
+            "distance": "Cosine",
+            "file_hashes": file_hashes,
+            "document_count": len(document_records),
+            "chunk_count": len(chunks),
+        }
+
+    def load_index(self, expected_manifest: Optional[Dict[str, Any]] = None):
+        if expected_manifest is not None and not self._is_index_current(expected_manifest):
+            return None
+
+        if not self._collection_exists():
+            logger.info("Qdrant collection does not exist: %s", self.collection_name)
+            return None
+
+        self.vectorstore = QdrantVectorStore(
+            client=self._get_client(),
+            collection_name=self.collection_name,
+            embedding=self.embeddings,
+            distance=models.Distance.COSINE,
         )
-        
-        logger.info(f"向量索引构建完成，包含 {len(chunks)} 个向量")
+        logger.info("Loaded Qdrant collection: %s", self.collection_name)
         return self.vectorstore
-    
+
+    def build_vector_index(self, chunks: List[Document], manifest: Dict[str, Any]):
+        if not chunks:
+            raise ValueError("Document chunks must not be empty.")
+
+        Path(self.qdrant_path).mkdir(parents=True, exist_ok=True)
+        if self._collection_exists():
+            self._get_client().delete_collection(self.collection_name)
+        self._close_client()
+
+        logger.info("Building Qdrant collection %s with %s chunks", self.collection_name, len(chunks))
+        self.vectorstore = QdrantVectorStore.from_documents(
+            documents=chunks,
+            embedding=self.embeddings,
+            path=self.qdrant_path,
+            collection_name=self.collection_name,
+            distance=models.Distance.COSINE,
+            force_recreate=True,
+        )
+        self.client = self.vectorstore.client
+        self._save_manifest(manifest)
+        logger.info("Qdrant index build complete.")
+        return self.vectorstore
+
     def add_documents(self, new_chunks: List[Document]):
-        """
-        向现有索引添加新文档
-        
-        Args:
-            new_chunks: 新的文档块列表
-        """
         if not self.vectorstore:
-            raise ValueError("请先构建向量索引")
-        
-        logger.info(f"正在添加 {len(new_chunks)} 个新文档到索引...")
+            raise ValueError("Please build or load the vector index first.")
         self.vectorstore.add_documents(new_chunks)
-        logger.info("新文档添加完成")
 
     def save_index(self):
-        """
-        保存向量索引到配置的路径
-        """
         if not self.vectorstore:
-            raise ValueError("请先构建向量索引")
+            raise ValueError("Please build or load the vector index first.")
+        if self._last_manifest:
+            self._save_manifest(self._last_manifest)
+        logger.info("Qdrant local mode persists data at: %s", self.qdrant_path)
 
-        # 确保保存目录存在
-        Path(self.index_save_path).mkdir(parents=True, exist_ok=True)
-
-        self.vectorstore.save_local(self.index_save_path)
-        logger.info(f"向量索引已保存到: {self.index_save_path}")
-    
-    def load_index(self):
-        """
-        从配置的路径加载向量索引
-
-        Returns:
-            加载的向量存储对象，如果加载失败返回None
-        """
-        if not self.embeddings:
-            self.setup_embeddings()
-
-        if not Path(self.index_save_path).exists():
-            logger.info(f"索引路径不存在: {self.index_save_path}，将构建新索引")
-            return None
-
-        try:
-            self.vectorstore = FAISS.load_local(
-                self.index_save_path,
-                self.embeddings,
-                allow_dangerous_deserialization=True
-            )
-            logger.info(f"向量索引已从 {self.index_save_path} 加载")
-            return self.vectorstore
-        except Exception as e:
-            logger.warning(f"加载向量索引失败: {e}，将构建新索引")
-            return None
-    
     def similarity_search(self, query: str, k: int = 5) -> List[Document]:
-        """
-        相似度搜索
-        
-        Args:
-            query: 查询文本
-            k: 返回结果数量
-            
-        Returns:
-            相似文档列表
-        """
         if not self.vectorstore:
-            raise ValueError("请先构建或加载向量索引")
-        
+            raise ValueError("Please build or load the vector index first.")
         return self.vectorstore.similarity_search(query, k=k)
+
+    def _get_client(self) -> QdrantClient:
+        if self.client is None:
+            Path(self.qdrant_path).mkdir(parents=True, exist_ok=True)
+            self.client = QdrantClient(path=self.qdrant_path)
+        return self.client
+
+    def _close_client(self) -> None:
+        if self.client is None:
+            return
+        close = getattr(self.client, "close", None)
+        if callable(close):
+            close()
+        self.client = None
+
+    def _collection_exists(self) -> bool:
+        try:
+            return self._get_client().collection_exists(self.collection_name)
+        except Exception as exc:
+            logger.warning("Unable to inspect Qdrant collection: %s", exc)
+            return False
+
+    def _point_count(self) -> Optional[int]:
+        if not self._collection_exists():
+            return None
+        try:
+            return self._get_client().count(self.collection_name, exact=True).count
+        except Exception as exc:
+            logger.warning("Unable to count Qdrant points: %s", exc)
+            return None
+
+    def _is_index_current(self, expected_manifest: Dict[str, Any]) -> bool:
+        current_manifest = self._read_manifest()
+        if current_manifest is None:
+            logger.info("Index manifest is missing.")
+            return False
+
+        comparable_current = self._comparable_manifest(current_manifest)
+        comparable_expected = self._comparable_manifest(expected_manifest)
+        if comparable_current != comparable_expected:
+            logger.info("Index manifest does not match current parser/chunk/embedding/source config.")
+            return False
+
+        point_count = self._point_count()
+        if point_count != expected_manifest.get("chunk_count"):
+            logger.info(
+                "Qdrant point count mismatch: actual=%s expected=%s",
+                point_count,
+                expected_manifest.get("chunk_count"),
+            )
+            return False
+
+        return True
+
+    def _read_manifest(self) -> Optional[Dict[str, Any]]:
+        if not self.manifest_path.exists():
+            return None
+        try:
+            return json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Unable to read index manifest: %s", exc)
+            return None
+
+    def _save_manifest(self, manifest: Dict[str, Any]) -> None:
+        manifest_to_save = deepcopy(manifest)
+        manifest_to_save["built_at"] = datetime.now().isoformat(timespec="seconds")
+        manifest_to_save["point_count"] = self._point_count()
+        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        self.manifest_path.write_text(
+            json.dumps(manifest_to_save, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        self._last_manifest = manifest
+        logger.info("Saved index manifest: %s", self.manifest_path)
+
+    def _comparable_manifest(self, manifest: Dict[str, Any]) -> Dict[str, Any]:
+        comparable = deepcopy(manifest)
+        comparable.pop("built_at", None)
+        comparable.pop("point_count", None)
+        return comparable

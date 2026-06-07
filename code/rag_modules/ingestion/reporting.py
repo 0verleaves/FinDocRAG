@@ -39,12 +39,20 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
         f"- Characters: {stats.get('total_characters', 0)}",
         f"- Empty page ratio: {stats.get('empty_page_ratio', 0):.2%}",
         f"- Chunks: {stats.get('total_chunks', 0)}",
+        f"- Average chunk size: {stats.get('avg_chunk_size', 0):.1f}",
+        f"- Short chunks (<100 chars): {stats.get('short_chunks', 0)}",
+        f"- Long chunks (>2500 chars): {stats.get('long_chunks', 0)}",
+        f"- Chunks missing required metadata: {stats.get('chunks_missing_required_metadata', 0)}",
         "",
         "## Document Types",
         "",
     ]
 
     for doc_type, count in sorted(stats.get("doc_types", {}).items()):
+        lines.append(f"- {doc_type}: {count}")
+
+    lines.extend(["", "## Chunks By Document Type", ""])
+    for doc_type, count in sorted(stats.get("chunks_by_doc_type", {}).items()):
         lines.append(f"- {doc_type}: {count}")
 
     lines.extend(["", "## Low Text Density Documents", ""])
@@ -59,6 +67,16 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
             )
     else:
         lines.append("- None")
+
+    lines.extend(["", "## Parsed Documents", ""])
+    for record in payload["documents"]:
+        lines.append(
+            "- "
+            f"{record.get('file_name')}: parser={record.get('parser_name')}"
+            f" {record.get('parser_version', '')}, "
+            f"pages={record.get('page_count')}, chars={record.get('char_count')}, "
+            f"doc_type={record.get('doc_type')}"
+        )
 
     lines.extend(["", "## Failed Documents", ""])
     if payload["failed_documents"]:
