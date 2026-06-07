@@ -50,7 +50,7 @@ def has_moonshot_api_key() -> bool:
     return bool(content)
 
 class RecipeRAGSystem:
-    """食谱RAG系统主类"""
+    """RAG系统主类"""
 
     def __init__(self, config: RAGConfig = None):
         """
@@ -71,7 +71,7 @@ class RecipeRAGSystem:
 
         # 检查API密钥
         if not has_moonshot_api_key():
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/C8/api_key.txt 中填写")
+            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写")
     
     def initialize_system(self):
         """初始化所有模块"""
@@ -107,7 +107,7 @@ class RecipeRAGSystem:
         if vectorstore is not None:
             print("✅ 成功加载已保存的向量索引！")
             # 仍需要加载文档和分块用于检索模块
-            print("加载食谱文档...")
+            print("加载PDF文档...")
             self.data_module.load_documents()
             print("进行文本分块...")
             chunks = self.data_module.chunk_documents()
@@ -115,7 +115,7 @@ class RecipeRAGSystem:
             print("未找到已保存的索引，开始构建新索引...")
 
             # 2. 加载文档
-            print("加载食谱文档...")
+            print("加载PDF文档...")
             self.data_module.load_documents()
 
             # 3. 文本分块
@@ -137,10 +137,13 @@ class RecipeRAGSystem:
         # 7. 显示统计信息
         stats = self.data_module.get_statistics()
         print(f"\n📊 知识库统计:")
-        print(f"   文档总数: {stats['total_documents']}")
+        print(f"   PDF文件数: {stats['total_files']}")
+        print(f"   页级文档数: {stats['total_documents']}")
+        print(f"   总页数: {stats['total_pages']}")
         print(f"   文本块数: {stats['total_chunks']}")
-        print(f"   菜品分类: {list(stats['categories'].keys())}")
-        print(f"   难度分布: {stats['difficulties']}")
+        print(f"   可抽取字符数: {stats['total_characters']}")
+        print(f"   文档类型分布: {stats['doc_types']}")
+        print(f"   解析失败文档数: {stats['failed_documents']}")
 
         print("✅ 知识库构建完成！")
     

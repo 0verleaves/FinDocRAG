@@ -1,3 +1,5 @@
 api_key.txt
 vector_index
+vector_index_pdf
+ingestion_reports/
 __pycache__/

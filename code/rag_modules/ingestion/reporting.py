@@ -1,0 +1,70 @@
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Iterable, Tuple
+
+
+def write_ingestion_reports(
+    output_dir: Path,
+    statistics: Dict[str, Any],
+    document_records: Iterable[Dict[str, Any]],
+    failed_documents: Iterable[Dict[str, Any]],
+) -> Tuple[Path, Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    json_path = output_dir / f"ingestion_report_{timestamp}.json"
+    md_path = output_dir / f"ingestion_report_{timestamp}.md"
+
+    records = list(document_records)
+    failures = list(failed_documents)
+    payload = {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "statistics": statistics,
+        "documents": records,
+        "failed_documents": failures,
+    }
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    md_path.write_text(_render_markdown(payload), encoding="utf-8")
+    return json_path, md_path
+
+
+def _render_markdown(payload: Dict[str, Any]) -> str:
+    stats = payload["statistics"]
+    lines = [
+        "# Ingestion Report",
+        "",
+        f"- Generated at: {payload['generated_at']}",
+        f"- Files: {stats.get('total_files', 0)}",
+        f"- Pages: {stats.get('total_pages', 0)}",
+        f"- Characters: {stats.get('total_characters', 0)}",
+        f"- Empty page ratio: {stats.get('empty_page_ratio', 0):.2%}",
+        f"- Chunks: {stats.get('total_chunks', 0)}",
+        "",
+        "## Document Types",
+        "",
+    ]
+
+    for doc_type, count in sorted(stats.get("doc_types", {}).items()):
+        lines.append(f"- {doc_type}: {count}")
+
+    lines.extend(["", "## Low Text Density Documents", ""])
+    low_density = [
+        record for record in payload["documents"]
+        if record.get("page_count", 0) and record.get("avg_chars_per_page", 0) < 800
+    ]
+    if low_density:
+        for record in low_density:
+            lines.append(
+                f"- {record['file_name']}: {record['avg_chars_per_page']:.1f} chars/page"
+            )
+    else:
+        lines.append("- None")
+
+    lines.extend(["", "## Failed Documents", ""])
+    if payload["failed_documents"]:
+        for failure in payload["failed_documents"]:
+            lines.append(f"- {failure.get('file_name')}: {failure.get('error')}")
+    else:
+        lines.append("- None")
+
+    return "\n".join(lines) + "\n"

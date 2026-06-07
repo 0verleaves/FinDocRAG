@@ -3,15 +3,20 @@ RAG系统配置文件
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, Any
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CODE_ROOT = Path(__file__).resolve().parent
 
 @dataclass
 class RAGConfig:
     """RAG系统配置类"""
 
     # 路径配置
-    data_path: str = "../../data/C8/cook"
-    index_save_path: str = "./vector_index"
+    data_path: str = str(PROJECT_ROOT / "data")
+    index_save_path: str = str(CODE_ROOT / "vector_index_pdf")
 
     # 模型配置
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
