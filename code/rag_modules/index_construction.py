@@ -26,6 +26,7 @@ class IndexConstructionModule:
         manifest_path: str = "./index_manifests/finance_docs_manifest.json",
         embedding_dimension: int = 1024,
         embedding_device: str = "cpu",
+        batch_size: int = 32,
     ):
         self.model_name = model_name
         self.qdrant_path = str(Path(qdrant_path).resolve())
@@ -33,6 +34,7 @@ class IndexConstructionModule:
         self.manifest_path = Path(manifest_path).resolve()
         self.embedding_dimension = embedding_dimension
         self.embedding_device = embedding_device
+        self.batch_size = batch_size
         self.embeddings = None
         self.vectorstore: Optional[QdrantVectorStore] = None
         self.client: Optional[QdrantClient] = None
@@ -53,6 +55,9 @@ class IndexConstructionModule:
         chunks: List[Document],
         parser_name: str,
         chunk_strategy: str,
+        build_scope: str = "full",
+        selected_files: Optional[List[str]] = None,
+        total_candidate_files: Optional[int] = None,
     ) -> Dict[str, Any]:
         file_hashes = {
             record["relative_path"]: record["file_hash"]
@@ -71,6 +76,11 @@ class IndexConstructionModule:
             "file_hashes": file_hashes,
             "document_count": len(document_records),
             "chunk_count": len(chunks),
+            "build_scope": build_scope,
+            "selected_files": selected_files or [],
+            "processed_files": sorted(file_hashes.keys()),
+            "total_candidate_files": total_candidate_files,
+            "batch_size": self.batch_size,
         }
 
     def load_index(self, expected_manifest: Optional[Dict[str, Any]] = None):
@@ -99,16 +109,34 @@ class IndexConstructionModule:
             self._get_client().delete_collection(self.collection_name)
         self._close_client()
 
-        logger.info("Building Qdrant collection %s with %s chunks", self.collection_name, len(chunks))
+        logger.info(
+            "Building Qdrant collection %s with %s chunks, batch_size=%s",
+            self.collection_name,
+            len(chunks),
+            self.batch_size,
+        )
+        first_batch = chunks[: self.batch_size]
         self.vectorstore = QdrantVectorStore.from_documents(
-            documents=chunks,
+            documents=first_batch,
             embedding=self.embeddings,
             path=self.qdrant_path,
             collection_name=self.collection_name,
             distance=models.Distance.COSINE,
             force_recreate=True,
+            batch_size=self.batch_size,
         )
         self.client = self.vectorstore.client
+        logger.info("Indexed chunk batch 1: %s/%s", len(first_batch), len(chunks))
+
+        indexed = len(first_batch)
+        batch_number = 2
+        while indexed < len(chunks):
+            batch = chunks[indexed: indexed + self.batch_size]
+            self.vectorstore.add_documents(batch, batch_size=self.batch_size)
+            indexed += len(batch)
+            logger.info("Indexed chunk batch %s: %s/%s", batch_number, indexed, len(chunks))
+            batch_number += 1
+
         self._save_manifest(manifest)
         logger.info("Qdrant index build complete.")
         return self.vectorstore

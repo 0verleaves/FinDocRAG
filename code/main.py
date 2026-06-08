@@ -46,8 +46,18 @@ def has_moonshot_api_key() -> bool:
 class RecipeRAGSystem:
     """RAG system entrypoint."""
 
-    def __init__(self, config: Optional[RAGConfig] = None, require_api_key: bool = True):
+    def __init__(
+        self,
+        config: Optional[RAGConfig] = None,
+        require_api_key: bool = True,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        file_filter: Optional[str] = None,
+    ):
         self.config = config or DEFAULT_CONFIG
+        self.limit = limit
+        self.offset = offset
+        self.file_filter = file_filter
         self.data_module: Optional[DataPreparationModule] = None
         self.index_module: Optional[IndexConstructionModule] = None
         self.retrieval_module: Optional[RetrievalOptimizationModule] = None
@@ -59,17 +69,24 @@ class RecipeRAGSystem:
         if require_api_key and not has_moonshot_api_key():
             raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写。")
 
-    def initialize_system(self, include_generation: bool = True):
+    def initialize_system(self, include_generation: bool = True, include_index: bool = True):
         print("正在初始化 RAG 系统...")
-        self.data_module = DataPreparationModule(self.config.data_path)
-        self.index_module = IndexConstructionModule(
-            model_name=self.config.embedding_model,
-            qdrant_path=self.config.qdrant_path,
-            collection_name=self.config.qdrant_collection_name,
-            manifest_path=self.config.index_manifest_path,
-            embedding_dimension=self.config.embedding_dimension,
-            embedding_device=self.config.embedding_device,
+        self.data_module = DataPreparationModule(
+            self.config.data_path,
+            limit=self.limit,
+            offset=self.offset,
+            file_filter=self.file_filter,
         )
+        if include_index:
+            self.index_module = IndexConstructionModule(
+                model_name=self.config.embedding_model,
+                qdrant_path=self.config.qdrant_path,
+                collection_name=self.config.qdrant_collection_name,
+                manifest_path=self.config.index_manifest_path,
+                embedding_dimension=self.config.embedding_dimension,
+                embedding_device=self.config.embedding_device,
+                batch_size=self.config.qdrant_batch_size,
+            )
 
         if include_generation:
             self.generation_module = GenerationIntegrationModule(
@@ -78,9 +95,11 @@ class RecipeRAGSystem:
             )
         print("系统初始化完成。")
 
-    def build_knowledge_base(self):
-        if not self.data_module or not self.index_module:
+    def build_knowledge_base(self, build_index: bool = True):
+        if not self.data_module:
             raise ValueError("请先调用 initialize_system()。")
+        if build_index and not self.index_module:
+            raise ValueError("请先初始化索引模块。")
 
         print("\n正在加载 PDF 文档...")
         self.data_module.load_documents()
@@ -88,11 +107,19 @@ class RecipeRAGSystem:
         print("正在进行 Docling Hybrid chunk...")
         chunks = self.data_module.chunk_documents()
 
+        if not build_index:
+            self._print_statistics()
+            print("已完成文档解析和 chunk，未构建 Qdrant 索引。")
+            return
+
         expected_manifest = self.index_module.build_expected_manifest(
             document_records=self.data_module.document_records,
             chunks=chunks,
             parser_name=self.config.parser_name,
             chunk_strategy=self.config.chunk_strategy,
+            build_scope=self.data_module.build_scope,
+            selected_files=self.data_module.selected_files,
+            total_candidate_files=self.data_module.total_candidate_files,
         )
 
         print("正在检查 Qdrant 索引 manifest...")
@@ -201,6 +228,10 @@ class RecipeRAGSystem:
         stats = self.data_module.get_statistics()
         print("\n知识库统计:")
         print(f"   PDF 文件数: {stats['total_files']}")
+        print(f"   候选 PDF 文件数: {stats['total_candidate_files']}")
+        print(f"   构建范围: {stats['build_scope']}")
+        if stats["selected_files"]:
+            print(f"   已选择文件数: {len(stats['selected_files'])}")
         print(f"   Docling 文档数: {stats['total_documents']}")
         print(f"   总页数: {stats['total_pages']}")
         print(f"   Chunk 数: {stats['total_chunks']}")
@@ -216,16 +247,30 @@ class RecipeRAGSystem:
 def main():
     parser = argparse.ArgumentParser(description="Run the local RAG system.")
     parser.add_argument("--build-index", action="store_true", help="Only build/reuse chunks and Qdrant index.")
+    parser.add_argument("--no-index", action="store_true", help="Parse and chunk documents without Qdrant indexing.")
+    parser.add_argument("--limit", type=int, default=None, help="Limit the number of PDF files to process.")
+    parser.add_argument("--offset", type=int, default=0, help="Skip this many matched PDF files before processing.")
+    parser.add_argument("--file", dest="file_filter", default=None, help="Process one matching PDF path or file name.")
     args = parser.parse_args()
 
     try:
-        if args.build_index:
-            rag_system = RecipeRAGSystem(require_api_key=False)
-            rag_system.initialize_system(include_generation=False)
-            rag_system.build_knowledge_base()
+        if args.build_index or args.no_index:
+            rag_system = RecipeRAGSystem(
+                require_api_key=False,
+                limit=args.limit,
+                offset=args.offset,
+                file_filter=args.file_filter,
+            )
+            rag_system.initialize_system(include_generation=False, include_index=not args.no_index)
+            rag_system.build_knowledge_base(build_index=not args.no_index)
             return
 
-        rag_system = RecipeRAGSystem(require_api_key=True)
+        rag_system = RecipeRAGSystem(
+            require_api_key=True,
+            limit=args.limit,
+            offset=args.offset,
+            file_filter=args.file_filter,
+        )
         rag_system.run_interactive()
     except Exception as exc:
         logger.error("系统运行出错: %s", exc)

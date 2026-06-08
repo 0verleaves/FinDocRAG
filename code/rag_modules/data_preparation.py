@@ -19,15 +19,27 @@ class DataPreparationModule:
     SUPPORTED_EXTENSIONS = {".pdf"}
     CHUNK_STRATEGY = "docling_hybrid_v1"
 
-    def __init__(self, data_path: str):
+    def __init__(
+        self,
+        data_path: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        file_filter: Optional[str] = None,
+    ):
         self.data_path = Path(data_path).resolve()
+        self.limit = limit
+        self.offset = offset
+        self.file_filter = file_filter
         self.documents: List[Document] = []
         self.chunks: List[Document] = []
         self.parent_child_map: Dict[str, str] = {}
         self.document_records: List[Dict[str, Any]] = []
         self.failed_documents: List[Dict[str, Any]] = []
-        self.docling_documents: Dict[str, Any] = {}
+        self.selected_files: List[str] = []
+        self.total_candidate_files = 0
+        self.build_scope = "full"
         self._converter: Optional[DocumentConverter] = None
+        self._chunker: Optional[HybridChunker] = None
 
     def load_documents(self) -> List[Document]:
         logger.info("Loading PDF documents from %s with Docling", self.data_path)
@@ -39,10 +51,14 @@ class DataPreparationModule:
         self.parent_child_map = {}
         self.document_records = []
         self.failed_documents = []
-        self.docling_documents = {}
+        self.selected_files = []
+        self.total_candidate_files = 0
+        self.build_scope = "full"
         self._converter = DocumentConverter()
+        self._chunker = HybridChunker(repeat_table_header=True, merge_peers=True)
 
-        for pdf_file in self._discover_pdf_files():
+        pdf_files = self._discover_pdf_files()
+        for pdf_file in pdf_files:
             self._load_pdf_file(pdf_file)
 
         logger.info(
@@ -56,46 +72,8 @@ class DataPreparationModule:
         if not self.document_records:
             raise ValueError("Please load documents before chunking.")
 
-        chunker = HybridChunker(repeat_table_header=True, merge_peers=True)
-        chunks: List[Document] = []
-        self.parent_child_map = {}
-
-        for record in self.document_records:
-            doc_id = record["doc_id"]
-            dl_doc = self.docling_documents.get(doc_id)
-            if dl_doc is None:
-                continue
-
-            doc_chunk_index = 0
-            for raw_chunk in chunker.chunk(dl_doc):
-                text = clean_text(getattr(raw_chunk, "text", "") or "")
-                if not text:
-                    continue
-
-                content_hash = stable_hash(text, length=24)
-                chunk_id = stable_hash(f"{doc_id}:{doc_chunk_index}:{content_hash}", length=24)
-                page_start, page_end = self._chunk_page_range(raw_chunk)
-                metadata = {
-                    **record,
-                    "chunk_id": chunk_id,
-                    "parent_id": doc_id,
-                    "chunk_index": doc_chunk_index,
-                    "chunk_size": len(text),
-                    "content_hash": content_hash,
-                    "chunk_strategy": self.CHUNK_STRATEGY,
-                    "document_role": "docling_chunk",
-                    "headings": self._chunk_headings(raw_chunk),
-                    "page_start": page_start,
-                    "page_end": page_end,
-                    "doc_item_labels": self._chunk_item_labels(raw_chunk),
-                }
-                chunks.append(Document(page_content=text, metadata=metadata))
-                self.parent_child_map[chunk_id] = doc_id
-                doc_chunk_index += 1
-
-        self.chunks = chunks
-        logger.info("Created %s Docling hybrid chunks", len(chunks))
-        return chunks
+        logger.info("Using %s precomputed Docling hybrid chunks", len(self.chunks))
+        return self.chunks
 
     def get_statistics(self) -> Dict[str, Any]:
         total_pages = sum(record.get("page_count", 0) for record in self.document_records)
@@ -122,6 +100,9 @@ class DataPreparationModule:
 
         return {
             "total_files": len(self.document_records),
+            "total_candidate_files": self.total_candidate_files,
+            "selected_files": self.selected_files,
+            "build_scope": self.build_scope,
             "total_documents": len(self.documents),
             "total_pages": total_pages,
             "total_chunks": len(self.chunks),
@@ -197,10 +178,19 @@ class DataPreparationModule:
         }
 
     def _discover_pdf_files(self) -> List[Path]:
-        return sorted(
+        all_files = sorted(
             path for path in self.data_path.rglob("*")
             if path.is_file() and path.suffix.lower() in self.SUPPORTED_EXTENSIONS
         )
+        filtered_files = [path for path in all_files if self._matches_file_filter(path)]
+        self.total_candidate_files = len(filtered_files)
+
+        start = max(self.offset, 0)
+        end = start + self.limit if self.limit is not None else None
+        selected = filtered_files[start:end]
+        self.selected_files = [path.relative_to(self.data_path).as_posix() for path in selected]
+        self.build_scope = self._build_scope(filtered_files, selected)
+        return selected
 
     def _load_pdf_file(self, pdf_file: Path) -> None:
         relative_path = pdf_file.relative_to(self.data_path).as_posix()
@@ -243,13 +233,16 @@ class DataPreparationModule:
             "parser_version": load_result.parser_version,
         }
         self.document_records.append(record)
-        self.docling_documents[doc_id] = load_result.document
         self.documents.append(
             Document(
                 page_content=load_result.markdown_text,
                 metadata={**record, "document_role": "docling_document"},
             )
         )
+        self._append_chunks(record, load_result.document)
+
+        # Drop the heavy Docling document reference as soon as its chunks exist.
+        load_result.document = None
 
     def _chunk_headings(self, chunk: Any) -> List[str]:
         meta = getattr(chunk, "meta", None)
@@ -280,3 +273,63 @@ class DataPreparationModule:
     def _chunk_doc_items(self, chunk: Any) -> Iterable[Any]:
         meta = getattr(chunk, "meta", None)
         return getattr(meta, "doc_items", None) or []
+
+    def _append_chunks(self, record: Dict[str, Any], dl_doc: Any) -> None:
+        if dl_doc is None:
+            return
+        if self._chunker is None:
+            self._chunker = HybridChunker(repeat_table_header=True, merge_peers=True)
+
+        doc_id = record["doc_id"]
+        doc_chunk_index = 0
+        for raw_chunk in self._chunker.chunk(dl_doc):
+            text = clean_text(getattr(raw_chunk, "text", "") or "")
+            if not text:
+                continue
+
+            content_hash = stable_hash(text, length=24)
+            chunk_id = stable_hash(f"{doc_id}:{doc_chunk_index}:{content_hash}", length=24)
+            page_start, page_end = self._chunk_page_range(raw_chunk)
+            metadata = {
+                **record,
+                "chunk_id": chunk_id,
+                "parent_id": doc_id,
+                "chunk_index": doc_chunk_index,
+                "chunk_size": len(text),
+                "content_hash": content_hash,
+                "chunk_strategy": self.CHUNK_STRATEGY,
+                "document_role": "docling_chunk",
+                "headings": self._chunk_headings(raw_chunk),
+                "page_start": page_start,
+                "page_end": page_end,
+                "doc_item_labels": self._chunk_item_labels(raw_chunk),
+            }
+            self.chunks.append(Document(page_content=text, metadata=metadata))
+            self.parent_child_map[chunk_id] = doc_id
+            doc_chunk_index += 1
+
+    def _matches_file_filter(self, path: Path) -> bool:
+        if not self.file_filter:
+            return True
+
+        filter_text = self.file_filter.strip()
+        relative_path = path.relative_to(self.data_path).as_posix()
+        if Path(filter_text).is_absolute():
+            try:
+                return path.resolve() == Path(filter_text).resolve()
+            except OSError:
+                return False
+
+        filter_lower = filter_text.replace("\\", "/").lower()
+        return (
+            relative_path.lower() == filter_lower
+            or path.name.lower() == filter_lower
+            or filter_lower in relative_path.lower()
+        )
+
+    def _build_scope(self, filtered_files: List[Path], selected_files: List[Path]) -> str:
+        if self.file_filter or self.offset > 0 or self.limit is not None:
+            return "sample"
+        if len(selected_files) != len(filtered_files):
+            return "sample"
+        return "full"

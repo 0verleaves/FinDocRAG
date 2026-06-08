@@ -12,15 +12,27 @@ def main():
         "--output-dir",
         default=str(Path(__file__).resolve().parent / "ingestion_reports"),
     )
+    parser.add_argument("--limit", type=int, default=None, help="Limit the number of PDF files to process.")
+    parser.add_argument("--offset", type=int, default=0, help="Skip this many matched PDF files before processing.")
+    parser.add_argument("--file", dest="file_filter", default=None, help="Process one matching PDF path or file name.")
+    parser.add_argument("--no-index", action="store_true", help="Accepted for CLI consistency; this report never indexes.")
     args = parser.parse_args()
 
-    data_module = DataPreparationModule(args.data_path)
+    data_module = DataPreparationModule(
+        args.data_path,
+        limit=args.limit,
+        offset=args.offset,
+        file_filter=args.file_filter,
+    )
     data_module.load_documents()
     data_module.chunk_documents()
     json_path, md_path = data_module.export_ingestion_report(args.output_dir)
     stats = data_module.get_statistics()
 
     print(f"PDF files: {stats['total_files']}")
+    print(f"Candidate PDF files: {stats['total_candidate_files']}")
+    print(f"Build scope: {stats['build_scope']}")
+    print(f"Selected files: {len(stats['selected_files'])}")
     print(f"Pages: {stats['total_pages']}")
     print(f"Characters: {stats['total_characters']}")
     print(f"Chunks: {stats['total_chunks']}")

@@ -35,6 +35,9 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
         "",
         f"- Generated at: {payload['generated_at']}",
         f"- Files: {stats.get('total_files', 0)}",
+        f"- Candidate files: {stats.get('total_candidate_files', 0)}",
+        f"- Build scope: {stats.get('build_scope', 'unknown')}",
+        f"- Selected files: {len(stats.get('selected_files', []))}",
         f"- Pages: {stats.get('total_pages', 0)}",
         f"- Characters: {stats.get('total_characters', 0)}",
         f"- Empty page ratio: {stats.get('empty_page_ratio', 0):.2%}",
@@ -54,6 +57,14 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
     lines.extend(["", "## Chunks By Document Type", ""])
     for doc_type, count in sorted(stats.get("chunks_by_doc_type", {}).items()):
         lines.append(f"- {doc_type}: {count}")
+
+    lines.extend(["", "## Selected Files", ""])
+    selected_files = stats.get("selected_files", [])
+    if selected_files:
+        for selected_file in selected_files:
+            lines.append(f"- {selected_file}")
+    else:
+        lines.append("- None")
 
     lines.extend(["", "## Low Text Density Documents", ""])
     low_density = [

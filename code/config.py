@@ -20,6 +20,7 @@ class RAGConfig:
     index_manifest_path: str = str(CODE_ROOT / "index_manifests" / "finance_docs_manifest.json")
     qdrant_path: str = str(CODE_ROOT / "qdrant_storage")
     qdrant_collection_name: str = "finance_docs"
+    qdrant_batch_size: int = 32
 
     # 模型配置
     parser_name: str = "docling"
@@ -52,6 +53,7 @@ class RAGConfig:
             'index_manifest_path': self.index_manifest_path,
             'qdrant_path': self.qdrant_path,
             'qdrant_collection_name': self.qdrant_collection_name,
+            'qdrant_batch_size': self.qdrant_batch_size,
             'parser_name': self.parser_name,
             'chunk_strategy': self.chunk_strategy,
             'embedding_model': self.embedding_model,
