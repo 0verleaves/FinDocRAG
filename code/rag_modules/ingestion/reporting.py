@@ -37,6 +37,7 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
         f"- Files: {stats.get('total_files', 0)}",
         f"- Candidate files: {stats.get('total_candidate_files', 0)}",
         f"- Build scope: {stats.get('build_scope', 'unknown')}",
+        f"- Parser mode: {stats.get('parser_mode', 'unknown')}",
         f"- Selected files: {len(stats.get('selected_files', []))}",
         f"- Pages: {stats.get('total_pages', 0)}",
         f"- Characters: {stats.get('total_characters', 0)}",
@@ -46,6 +47,8 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
         f"- Short chunks (<100 chars): {stats.get('short_chunks', 0)}",
         f"- Long chunks (>2500 chars): {stats.get('long_chunks', 0)}",
         f"- Chunks missing required metadata: {stats.get('chunks_missing_required_metadata', 0)}",
+        f"- Parser warnings: {stats.get('warning_count', 0)}",
+        f"- Suspect documents: {stats.get('suspect_documents', 0)}",
         "",
         "## Document Types",
         "",
@@ -85,9 +88,24 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
             "- "
             f"{record.get('file_name')}: parser={record.get('parser_name')}"
             f" {record.get('parser_version', '')}, "
+            f"mode={record.get('parser_mode', 'unknown')}, "
             f"pages={record.get('page_count')}, chars={record.get('char_count')}, "
-            f"doc_type={record.get('doc_type')}"
+            f"doc_type={record.get('doc_type')}, "
+            f"quality={record.get('parse_quality', 'unknown')}"
         )
+
+    lines.extend(["", "## Parser Warnings", ""])
+    warning_records = [
+        record for record in payload["documents"]
+        if record.get("parser_warnings")
+    ]
+    if warning_records:
+        for record in warning_records:
+            lines.append(f"- {record.get('file_name')}: {len(record.get('parser_warnings', []))} warning(s)")
+            for warning in record.get("parser_warnings", [])[:5]:
+                lines.append(f"  - {warning}")
+    else:
+        lines.append("- None")
 
     lines.extend(["", "## Failed Documents", ""])
     if payload["failed_documents"]:

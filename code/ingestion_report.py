@@ -16,6 +16,12 @@ def main():
     parser.add_argument("--offset", type=int, default=0, help="Skip this many matched PDF files before processing.")
     parser.add_argument("--file", dest="file_filter", default=None, help="Process one matching PDF path or file name.")
     parser.add_argument("--no-index", action="store_true", help="Accepted for CLI consistency; this report never indexes.")
+    parser.add_argument(
+        "--parser-mode",
+        choices=["docling_no_ocr", "docling_ocr"],
+        default=DEFAULT_CONFIG.parser_mode,
+        help="Docling parser mode.",
+    )
     args = parser.parse_args()
 
     data_module = DataPreparationModule(
@@ -23,6 +29,12 @@ def main():
         limit=args.limit,
         offset=args.offset,
         file_filter=args.file_filter,
+        parser_mode=args.parser_mode,
+        docling_do_table_structure=DEFAULT_CONFIG.docling_do_table_structure,
+        docling_batch_size=DEFAULT_CONFIG.docling_batch_size,
+        docling_queue_max_size=DEFAULT_CONFIG.docling_queue_max_size,
+        chunk_tokenizer_model=DEFAULT_CONFIG.chunk_tokenizer_model,
+        chunk_max_tokens=DEFAULT_CONFIG.chunk_max_tokens,
     )
     data_module.load_documents()
     data_module.chunk_documents()
@@ -32,6 +44,7 @@ def main():
     print(f"PDF files: {stats['total_files']}")
     print(f"Candidate PDF files: {stats['total_candidate_files']}")
     print(f"Build scope: {stats['build_scope']}")
+    print(f"Parser mode: {stats['parser_mode']}")
     print(f"Selected files: {len(stats['selected_files'])}")
     print(f"Pages: {stats['total_pages']}")
     print(f"Characters: {stats['total_characters']}")
@@ -43,6 +56,8 @@ def main():
     print(f"Document types: {stats['doc_types']}")
     print(f"Chunks by document type: {stats['chunks_by_doc_type']}")
     print(f"Failed documents: {stats['failed_documents']}")
+    print(f"Parser warnings: {stats['warning_count']}")
+    print(f"Suspect documents: {stats['suspect_documents']}")
     print(f"JSON report: {json_path}")
     print(f"Markdown report: {md_path}")
 

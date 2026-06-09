@@ -2,6 +2,7 @@ import argparse
 import logging
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
 
@@ -53,8 +54,11 @@ class RecipeRAGSystem:
         limit: Optional[int] = None,
         offset: int = 0,
         file_filter: Optional[str] = None,
+        parser_mode: Optional[str] = None,
     ):
         self.config = config or DEFAULT_CONFIG
+        if parser_mode is not None:
+            self.config = replace(self.config, parser_mode=parser_mode)
         self.limit = limit
         self.offset = offset
         self.file_filter = file_filter
@@ -76,6 +80,12 @@ class RecipeRAGSystem:
             limit=self.limit,
             offset=self.offset,
             file_filter=self.file_filter,
+            parser_mode=self.config.parser_mode,
+            docling_do_table_structure=self.config.docling_do_table_structure,
+            docling_batch_size=self.config.docling_batch_size,
+            docling_queue_max_size=self.config.docling_queue_max_size,
+            chunk_tokenizer_model=self.config.chunk_tokenizer_model,
+            chunk_max_tokens=self.config.chunk_max_tokens,
         )
         if include_index:
             self.index_module = IndexConstructionModule(
@@ -83,6 +93,7 @@ class RecipeRAGSystem:
                 qdrant_path=self.config.qdrant_path,
                 collection_name=self.config.qdrant_collection_name,
                 manifest_path=self.config.index_manifest_path,
+                chunk_cache_path=self.config.chunk_cache_path,
                 embedding_dimension=self.config.embedding_dimension,
                 embedding_device=self.config.embedding_device,
                 batch_size=self.config.qdrant_batch_size,
@@ -101,6 +112,29 @@ class RecipeRAGSystem:
         if build_index and not self.index_module:
             raise ValueError("请先初始化索引模块。")
 
+        if build_index:
+            print("\n正在扫描 PDF 文件 hash...")
+            source_signature = self.data_module.scan_sources()
+            expected_source_manifest = self.index_module.build_expected_source_manifest(
+                source_signature=source_signature,
+                parser_name=self.config.parser_name,
+                parser_mode=self.config.parser_mode,
+                parser_options=self.data_module.parser_options,
+                chunk_strategy=self.config.chunk_strategy,
+                chunk_tokenizer_model=self.config.chunk_tokenizer_model,
+                chunk_max_tokens=self.config.chunk_max_tokens,
+            )
+            print("正在快速检查 Qdrant 索引 manifest...")
+            vectorstore = self.index_module.load_reusable_index(expected_source_manifest)
+            if vectorstore is not None:
+                print("已复用现有 Qdrant 索引，并从 chunk cache 加载 BM25 文本。")
+                chunks = self.index_module.load_chunk_cache()
+                self.data_module.load_cached_chunks(chunks, source_signature)
+                self.retrieval_module = RetrievalOptimizationModule(vectorstore, chunks)
+                self._print_statistics()
+                print("知识库构建完成。")
+                return
+
         print("\n正在加载 PDF 文档...")
         self.data_module.load_documents()
 
@@ -116,7 +150,11 @@ class RecipeRAGSystem:
             document_records=self.data_module.document_records,
             chunks=chunks,
             parser_name=self.config.parser_name,
+            parser_mode=self.config.parser_mode,
+            parser_options=self.data_module.parser_options,
             chunk_strategy=self.config.chunk_strategy,
+            chunk_tokenizer_model=self.config.chunk_tokenizer_model,
+            chunk_max_tokens=self.config.chunk_max_tokens,
             build_scope=self.data_module.build_scope,
             selected_files=self.data_module.selected_files,
             total_candidate_files=self.data_module.total_candidate_files,
@@ -230,6 +268,7 @@ class RecipeRAGSystem:
         print(f"   PDF 文件数: {stats['total_files']}")
         print(f"   候选 PDF 文件数: {stats['total_candidate_files']}")
         print(f"   构建范围: {stats['build_scope']}")
+        print(f"   Parser mode: {stats['parser_mode']}")
         if stats["selected_files"]:
             print(f"   已选择文件数: {len(stats['selected_files'])}")
         print(f"   Docling 文档数: {stats['total_documents']}")
@@ -242,6 +281,7 @@ class RecipeRAGSystem:
         print(f"   文档类型分布: {stats['doc_types']}")
         print(f"   每类文档 chunk 数: {stats['chunks_by_doc_type']}")
         print(f"   解析失败文档数: {stats['failed_documents']}")
+        print(f"   Parser warning 数: {stats['warning_count']}")
 
 
 def main():
@@ -251,6 +291,12 @@ def main():
     parser.add_argument("--limit", type=int, default=None, help="Limit the number of PDF files to process.")
     parser.add_argument("--offset", type=int, default=0, help="Skip this many matched PDF files before processing.")
     parser.add_argument("--file", dest="file_filter", default=None, help="Process one matching PDF path or file name.")
+    parser.add_argument(
+        "--parser-mode",
+        choices=["docling_no_ocr", "docling_ocr"],
+        default=None,
+        help="Docling parser mode. Defaults to config parser_mode.",
+    )
     args = parser.parse_args()
 
     try:
@@ -260,6 +306,7 @@ def main():
                 limit=args.limit,
                 offset=args.offset,
                 file_filter=args.file_filter,
+                parser_mode=args.parser_mode,
             )
             rag_system.initialize_system(include_generation=False, include_index=not args.no_index)
             rag_system.build_knowledge_base(build_index=not args.no_index)
@@ -270,6 +317,7 @@ def main():
             limit=args.limit,
             offset=args.offset,
             file_filter=args.file_filter,
+            parser_mode=args.parser_mode,
         )
         rag_system.run_interactive()
     except Exception as exc:
