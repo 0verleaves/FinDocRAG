@@ -50,6 +50,22 @@ class RAGConfig:
     answer_top_k: int = 5
     retrieval_dense_k: int = 8
     retrieval_bm25_k: int = 8
+    retrieval_mode: str = "enhanced"
+    query_expansion_enabled: bool = True
+    noise_filter_enabled: bool = True
+    metadata_boost_enabled: bool = True
+    retrieval_candidate_k: int = 30
+    retrieval_final_k: int = 8
+    rerank_enabled: bool = True
+    rerank_provider: str = "siliconflow"
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_base_url: str = "https://api.siliconflow.cn/v1"
+    rerank_api_key_file: str = str(CODE_ROOT / "siliconflow_api_key.txt")
+    rerank_timeout_seconds: int = 120
+    rerank_max_retries: int = 3
+    rerank_retry_backoff_seconds: float = 2.0
+    rerank_document_max_chars: int = 2000
+    rerank_fail_open: bool = True
 
     # 生成配置
     max_tokens: int = 2048
@@ -98,6 +114,22 @@ class RAGConfig:
             'answer_top_k': self.answer_top_k,
             'retrieval_dense_k': self.retrieval_dense_k,
             'retrieval_bm25_k': self.retrieval_bm25_k,
+            'retrieval_mode': self.retrieval_mode,
+            'query_expansion_enabled': self.query_expansion_enabled,
+            'noise_filter_enabled': self.noise_filter_enabled,
+            'metadata_boost_enabled': self.metadata_boost_enabled,
+            'retrieval_candidate_k': self.retrieval_candidate_k,
+            'retrieval_final_k': self.retrieval_final_k,
+            'rerank_enabled': self.rerank_enabled,
+            'rerank_provider': self.rerank_provider,
+            'rerank_model': self.rerank_model,
+            'rerank_base_url': self.rerank_base_url,
+            'rerank_api_key_file': self.rerank_api_key_file,
+            'rerank_timeout_seconds': self.rerank_timeout_seconds,
+            'rerank_max_retries': self.rerank_max_retries,
+            'rerank_retry_backoff_seconds': self.rerank_retry_backoff_seconds,
+            'rerank_document_max_chars': self.rerank_document_max_chars,
+            'rerank_fail_open': self.rerank_fail_open,
             'max_tokens': self.max_tokens,
             'context_max_chars': self.context_max_chars
         }

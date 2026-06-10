@@ -18,6 +18,7 @@ from rag_modules import (
     IndexConstructionModule,
     RetrievalOptimizationModule,
 )
+from rag_modules.rerank import RerankConfig
 
 
 load_dotenv()
@@ -56,10 +57,16 @@ class RecipeRAGSystem:
         offset: int = 0,
         file_filter: Optional[str] = None,
         parser_mode: Optional[str] = None,
+        retrieval_mode: Optional[str] = None,
+        rerank_enabled: Optional[bool] = None,
     ):
         self.config = config or DEFAULT_CONFIG
         if parser_mode is not None:
             self.config = replace(self.config, parser_mode=parser_mode)
+        if retrieval_mode is not None:
+            self.config = replace(self.config, retrieval_mode=retrieval_mode)
+        if rerank_enabled is not None:
+            self.config = replace(self.config, rerank_enabled=rerank_enabled)
         self.limit = limit
         self.offset = offset
         self.file_filter = file_filter
@@ -203,17 +210,25 @@ class RecipeRAGSystem:
         if not all([self.retrieval_module, self.generation_module]):
             raise ValueError("请先构建知识库并初始化生成模块。")
 
-        top_k = top_k or self.config.answer_top_k
-        relevant_chunks = self.retrieval_module.hybrid_search(question, top_k=top_k)
+        if top_k is None:
+            top_k = (
+                self.config.retrieval_final_k
+                if self.config.retrieval_mode == "enhanced"
+                else self.config.answer_top_k
+            )
+        if self.config.retrieval_mode == "basic":
+            relevant_chunks = self.retrieval_module.hybrid_search(question, top_k=top_k)
+        else:
+            relevant_chunks = self.retrieval_module.enhanced_search(question, top_k=top_k)
 
         if not relevant_chunks:
             return "抱歉，没有在知识库中找到相关信息。"
 
         relevant_docs = self.data_module.get_parent_documents(relevant_chunks)
         if show_context:
-            print("\n检索上下文:")
+            print("\n--- 检索上下文（调试）---")
             print(self.generation_module.build_context(relevant_docs))
-            print("\n参考来源:")
+            print("\n--- 检索来源（调试）---")
             print(self.generation_module.format_sources(relevant_docs))
             print("")
 
@@ -256,7 +271,7 @@ class RecipeRAGSystem:
 
                 stream_choice = input("是否流式输出? (y/n, 默认 y): ").strip().lower()
                 use_stream = stream_choice != "n"
-                print("\n回答:")
+                print("\n生成输出:")
                 if use_stream:
                     for chunk in self.ask_question(user_input, stream=True, top_k=self.config.answer_top_k):
                         print(chunk, end="", flush=True)
@@ -309,6 +324,22 @@ class RecipeRAGSystem:
             chunks,
             dense_k=self.config.retrieval_dense_k,
             bm25_k=self.config.retrieval_bm25_k,
+            retrieval_candidate_k=self.config.retrieval_candidate_k,
+            query_expansion_enabled=self.config.query_expansion_enabled,
+            noise_filter_enabled=self.config.noise_filter_enabled,
+            metadata_boost_enabled=self.config.metadata_boost_enabled,
+            rerank_enabled=self.config.rerank_enabled,
+            rerank_config=RerankConfig(
+                provider=self.config.rerank_provider,
+                model=self.config.rerank_model,
+                base_url=self.config.rerank_base_url,
+                api_key_file=self.config.rerank_api_key_file,
+                timeout_seconds=self.config.rerank_timeout_seconds,
+                max_retries=self.config.rerank_max_retries,
+                retry_backoff_seconds=self.config.rerank_retry_backoff_seconds,
+                document_max_chars=self.config.rerank_document_max_chars,
+                fail_open=self.config.rerank_fail_open,
+            ),
         )
 
 
@@ -319,6 +350,8 @@ def main():
     parser.add_argument("--ask", default=None, help="Ask one financial RAG question and exit.")
     parser.add_argument("--top-k", type=int, default=None, help="Number of retrieved chunks used for answering.")
     parser.add_argument("--show-context", action="store_true", help="Print retrieved context before the answer.")
+    parser.add_argument("--retrieval-mode", choices=["basic", "enhanced"], default=None, help="Retrieval mode for --ask.")
+    parser.add_argument("--no-rerank", action="store_true", help="Disable rerank for enhanced retrieval.")
     parser.add_argument("--no-stream", action="store_true", help="Disable streaming output for --ask.")
     parser.add_argument("--limit", type=int, default=None, help="Limit the number of PDF files to process.")
     parser.add_argument("--offset", type=int, default=0, help="Skip this many matched PDF files before processing.")
@@ -339,6 +372,8 @@ def main():
                 offset=args.offset,
                 file_filter=args.file_filter,
                 parser_mode=args.parser_mode,
+                retrieval_mode=args.retrieval_mode,
+                rerank_enabled=False if args.no_rerank else None,
             )
             rag_system.initialize_system(include_generation=False, include_index=not args.no_index)
             rag_system.build_knowledge_base(build_index=not args.no_index)
@@ -351,6 +386,8 @@ def main():
                 offset=args.offset,
                 file_filter=args.file_filter,
                 parser_mode=args.parser_mode,
+                retrieval_mode=args.retrieval_mode,
+                rerank_enabled=False if args.no_rerank else None,
             )
             rag_system.initialize_system(include_generation=True, include_index=True)
             rag_system.build_knowledge_base(build_index=True)
@@ -361,7 +398,7 @@ def main():
                 top_k=args.top_k,
                 show_context=args.show_context,
             )
-            print("\n回答:")
+            print("\n生成输出:")
             if use_stream:
                 for chunk in response:
                     print(chunk, end="", flush=True)
