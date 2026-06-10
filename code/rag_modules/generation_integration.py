@@ -1,17 +1,17 @@
 """
-生成集成模块
+Financial RAG answer generation module.
 """
 
-import os
 import logging
+import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Optional
 
-from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_community.chat_models.moonshot import MoonshotChat
 from langchain_core.documents import Document
-from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+
 
 logger = logging.getLogger(__name__)
 
@@ -25,11 +25,43 @@ KIMI_FIXED_PARAMS = {
 }
 
 
+FINANCIAL_RAG_PROMPT = """你是一名严谨的金融长文档 RAG 问答助手，面向金融研报、上市公司公告、招股说明书、年报、政策文件、财经资讯等文档。
+
+你必须遵守以下规则：
+1. 只能基于“参考资料”回答问题，不得使用外部知识补充事实。
+2. 如果参考资料不足以回答，请明确说明“根据当前知识库无法确定”。
+3. 涉及数字、比例、金额、年份、报告期、预测值时，必须保留原始口径和单位。
+4. 区分历史事实、公司披露、研报预测、政策表述和你的归纳总结。
+5. 不要编造文件名、页码、公司名称、财务指标或结论。
+6. 如果不同资料存在冲突，请指出冲突，并分别引用来源。
+7. 如果问题需要计算，只能基于参考资料中明确给出的数字进行计算，并展示计算过程。
+8. 如果问题具有投资建议色彩，只做资料归纳和风险提示，不给出买卖建议。
+9. 回答中用 [1]、[2] 这样的编号标注依据，最后列出参考来源。
+
+输出格式：
+回答：
+...
+
+关键依据：
+- ...
+
+数据口径：
+- 时间范围：...
+- 单位：...
+- 数据性质：历史披露 / 研报预测 / 政策目标 / 无法确定
+
+参考来源：
+[1] 文件名，页码，文档类型，chunk_id
+[2] 文件名，页码，文档类型，chunk_id
+
+如果某个部分不适用，可以写“不适用”；但“参考来源”必须只列出参考资料中真实存在的来源。"""
+
+
 def load_moonshot_api_key() -> str:
-    """优先读取环境变量，其次读取C8目录下的本地密钥文件。"""
+    """Read MOONSHOT_API_KEY from environment or local ignored key file."""
     api_key = os.getenv("MOONSHOT_API_KEY")
     if api_key:
-        return api_key
+        return api_key.strip()
 
     if not API_KEY_FILE.exists():
         return ""
@@ -59,384 +91,166 @@ class KimiChat(MoonshotChat):
 
 
 class GenerationIntegrationModule:
-    """生成集成模块 - 负责LLM集成和回答生成"""
-    
-    def __init__(self, model_name: str = "kimi-k2.5", max_tokens: int = 2048):
-        """
-        初始化生成集成模块
-        
-        Args:
-            model_name: 模型名称
-            max_tokens: 最大token数
-        """
+    """Generate grounded answers from retrieved financial document chunks."""
+
+    def __init__(
+        self,
+        model_name: str = "kimi-k2.5",
+        max_tokens: int = 2048,
+        context_max_chars: int = 8000,
+    ):
         self.model_name = model_name
         self.max_tokens = max_tokens
+        self.context_max_chars = context_max_chars
         self.llm = None
         self.setup_llm()
-    
-    def setup_llm(self):
-        """初始化大语言模型"""
-        logger.info(f"正在初始化LLM: {self.model_name}")
+
+    def setup_llm(self) -> None:
+        logger.info("正在初始化LLM: %s", self.model_name)
 
         api_key = load_moonshot_api_key()
         if not api_key:
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/C8/api_key.txt 中填写")
+            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写。")
 
         self.llm = KimiChat(
             model=self.model_name,
             max_tokens=self.max_tokens,
-            moonshot_api_key=api_key
+            moonshot_api_key=api_key,
         )
-        
         logger.info("LLM初始化完成")
-    
-    def generate_basic_answer(self, query: str, context_docs: List[Document]) -> str:
-        """
-        生成基础回答
 
-        Args:
-            query: 用户查询
-            context_docs: 上下文文档列表
-
-        Returns:
-            生成的回答
-        """
-        context = self._build_context(context_docs)
-
-        prompt = ChatPromptTemplate.from_template("""
-你是一位专业的烹饪助手。请根据以下食谱信息回答用户的问题。
-
-用户问题: {question}
-
-相关食谱信息:
-{context}
-
-请提供详细、实用的回答。如果信息不足，请诚实说明。
-
-回答:""")
-
-        # 使用LCEL构建链
-        chain = (
-            {"question": RunnablePassthrough(), "context": lambda _: context}
-            | prompt
-            | self.llm
-            | StrOutputParser()
-        )
-
-        response = chain.invoke(query)
-        return response
-    
-    def generate_step_by_step_answer(self, query: str, context_docs: List[Document]) -> str:
-        """
-        生成分步骤回答
-
-        Args:
-            query: 用户查询
-            context_docs: 上下文文档列表
-
-        Returns:
-            分步骤的详细回答
-        """
-        context = self._build_context(context_docs)
-
-        prompt = ChatPromptTemplate.from_template("""
-你是一位专业的烹饪导师。请根据食谱信息，为用户提供详细的分步骤指导。
-
-用户问题: {question}
-
-相关食谱信息:
-{context}
-
-请灵活组织回答，建议包含以下部分（可根据实际内容调整）：
-
-## 🥘 菜品介绍
-[简要介绍菜品特点和难度]
-
-## 🛒 所需食材
-[列出主要食材和用量]
-
-## 👨‍🍳 制作步骤
-[详细的分步骤说明，每步包含具体操作和大概所需时间]
-
-## 💡 制作技巧
-[仅在有实用技巧时包含。优先使用原文中的实用技巧，如果原文的"附加内容"与烹饪无关或为空，可以基于制作步骤总结关键要点，或者完全省略此部分]
-
-注意：
-- 根据实际内容灵活调整结构
-- 不要强行填充无关内容或重复制作步骤中的信息
-- 重点突出实用性和可操作性
-- 如果没有额外的技巧要分享，可以省略制作技巧部分
-
-回答:""")
-
-        chain = (
-            {"question": RunnablePassthrough(), "context": lambda _: context}
-            | prompt
-            | self.llm
-            | StrOutputParser()
-        )
-
-        response = chain.invoke(query)
-        return response
-    
-    def query_rewrite(self, query: str) -> str:
-        """
-        智能查询重写 - 让大模型判断是否需要重写查询
-
-        Args:
-            query: 原始查询
-
-        Returns:
-            重写后的查询或原查询
-        """
-        prompt = PromptTemplate(
-            template="""
-你是一个智能查询分析助手。请分析用户的查询，判断是否需要重写以提高食谱搜索效果。
-
-原始查询: {query}
-
-分析规则：
-1. **具体明确的查询**（直接返回原查询）：
-   - 包含具体菜品名称：如"宫保鸡丁怎么做"、"红烧肉的制作方法"
-   - 明确的制作询问：如"蛋炒饭需要什么食材"、"糖醋排骨的步骤"
-   - 具体的烹饪技巧：如"如何炒菜不粘锅"、"怎样调制糖醋汁"
-
-2. **模糊不清的查询**（需要重写）：
-   - 过于宽泛：如"做菜"、"有什么好吃的"、"推荐个菜"
-   - 缺乏具体信息：如"川菜"、"素菜"、"简单的"
-   - 口语化表达：如"想吃点什么"、"有饮品推荐吗"
-
-重写原则：
-- 保持原意不变
-- 增加相关烹饪术语
-- 优先推荐简单易做的
-- 保持简洁性
-
-示例：
-- "做菜" → "简单易做的家常菜谱"
-- "有饮品推荐吗" → "简单饮品制作方法"
-- "推荐个菜" → "简单家常菜推荐"
-- "川菜" → "经典川菜菜谱"
-- "宫保鸡丁怎么做" → "宫保鸡丁怎么做"（保持原查询）
-- "红烧肉需要什么食材" → "红烧肉需要什么食材"（保持原查询）
-
-请输出最终查询（如果不需要重写就返回原查询）:""",
-            input_variables=["query"]
-        )
-
-        chain = (
-            {"query": RunnablePassthrough()}
-            | prompt
-            | self.llm
-            | StrOutputParser()
-        )
-
-        response = chain.invoke(query).strip()
-
-        # 记录重写结果
-        if response != query:
-            logger.info(f"查询已重写: '{query}' → '{response}'")
-        else:
-            logger.info(f"查询无需重写: '{query}'")
-
-        return response
-
-
-
-    def query_router(self, query: str) -> str:
-        """
-        查询路由 - 根据查询类型选择不同的处理方式
-
-        Args:
-            query: 用户查询
-
-        Returns:
-            路由类型 ('list', 'detail', 'general')
-        """
-        prompt = ChatPromptTemplate.from_template("""
-根据用户的问题，将其分类为以下三种类型之一：
-
-1. 'list' - 用户想要获取菜品列表或推荐，只需要菜名
-   例如：推荐几个素菜、有什么川菜、给我3个简单的菜
-
-2. 'detail' - 用户想要具体的制作方法或详细信息
-   例如：宫保鸡丁怎么做、制作步骤、需要什么食材
-
-3. 'general' - 其他一般性问题
-   例如：什么是川菜、制作技巧、营养价值
-
-请只返回分类结果：list、detail 或 general
-
-用户问题: {query}
-
-分类结果:""")
-
-        chain = (
-            {"query": RunnablePassthrough()}
-            | prompt
-            | self.llm
-            | StrOutputParser()
-        )
-
-        result = chain.invoke(query).strip().lower()
-
-        # 确保返回有效的路由类型
-        if result in ['list', 'detail', 'general']:
-            return result
-        else:
-            return 'general'  # 默认类型
-
-    def generate_list_answer(self, query: str, context_docs: List[Document]) -> str:
-        """
-        生成列表式回答 - 适用于推荐类查询
-
-        Args:
-            query: 用户查询
-            context_docs: 上下文文档列表
-
-        Returns:
-            列表式回答
-        """
+    def generate_answer(
+        self,
+        question: str,
+        context_docs: List[Document],
+        context_max_chars: Optional[int] = None,
+    ) -> str:
         if not context_docs:
-            return "抱歉，没有找到相关的菜品信息。"
+            return "根据当前知识库无法确定。\n\n参考来源：\n- 无"
 
-        # 提取菜品名称
-        dish_names = []
-        for doc in context_docs:
-            dish_name = doc.metadata.get('dish_name', '未知菜品')
-            if dish_name not in dish_names:
-                dish_names.append(dish_name)
+        context = self.build_context(context_docs, max_chars=context_max_chars)
+        prompt = self._answer_prompt()
+        chain = prompt | self.llm | StrOutputParser()
+        return chain.invoke({"question": question, "context": context})
 
-        # 构建简洁的列表回答
-        if len(dish_names) == 1:
-            return f"为您推荐：{dish_names[0]}"
-        elif len(dish_names) <= 3:
-            return f"为您推荐以下菜品：\n" + "\n".join([f"{i+1}. {name}" for i, name in enumerate(dish_names)])
-        else:
-            return f"为您推荐以下菜品：\n" + "\n".join([f"{i+1}. {name}" for i, name in enumerate(dish_names[:3])]) + f"\n\n还有其他 {len(dish_names)-3} 道菜品可供选择。"
+    def generate_answer_stream(
+        self,
+        question: str,
+        context_docs: List[Document],
+        context_max_chars: Optional[int] = None,
+    ):
+        if not context_docs:
+            yield "根据当前知识库无法确定。\n\n参考来源：\n- 无"
+            return
 
-    def generate_basic_answer_stream(self, query: str, context_docs: List[Document]):
-        """
-        生成基础回答 - 流式输出
-
-        Args:
-            query: 用户查询
-            context_docs: 上下文文档列表
-
-        Yields:
-            生成的回答片段
-        """
-        context = self._build_context(context_docs)
-
-        prompt = ChatPromptTemplate.from_template("""
-你是一位专业的烹饪助手。请根据以下食谱信息回答用户的问题。
-
-用户问题: {question}
-
-相关食谱信息:
-{context}
-
-请提供详细、实用的回答。如果信息不足，请诚实说明。
-
-回答:""")
-
-        chain = (
-            {"question": RunnablePassthrough(), "context": lambda _: context}
-            | prompt
-            | self.llm
-            | StrOutputParser()
-        )
-
-        for chunk in chain.stream(query):
+        context = self.build_context(context_docs, max_chars=context_max_chars)
+        prompt = self._answer_prompt()
+        chain = prompt | self.llm | StrOutputParser()
+        for chunk in chain.stream({"question": question, "context": context}):
             yield chunk
 
-    def generate_step_by_step_answer_stream(self, query: str, context_docs: List[Document]):
-        """
-        生成详细步骤回答 - 流式输出
-
-        Args:
-            query: 用户查询
-            context_docs: 上下文文档列表
-
-        Yields:
-            详细步骤回答片段
-        """
-        context = self._build_context(context_docs)
-
-        prompt = ChatPromptTemplate.from_template("""
-你是一位专业的烹饪导师。请根据食谱信息，为用户提供详细的分步骤指导。
-
-用户问题: {question}
-
-相关食谱信息:
-{context}
-
-请灵活组织回答，建议包含以下部分（可根据实际内容调整）：
-
-## 🥘 菜品介绍
-[简要介绍菜品特点和难度]
-
-## 🛒 所需食材
-[列出主要食材和用量]
-
-## 👨‍🍳 制作步骤
-[详细的分步骤说明，每步包含具体操作和大概所需时间]
-
-## 💡 制作技巧
-[仅在有实用技巧时包含。如果原文的"附加内容"与烹饪无关或为空，可以基于制作步骤总结关键要点，或者完全省略此部分]
-
-注意：
-- 根据实际内容灵活调整结构
-- 不要强行填充无关内容
-- 重点突出实用性和可操作性
-
-回答:""")
-
-        chain = (
-            {"question": RunnablePassthrough(), "context": lambda _: context}
-            | prompt
-            | self.llm
-            | StrOutputParser()
-        )
-
-        for chunk in chain.stream(query):
-            yield chunk
-
-    def _build_context(self, docs: List[Document], max_length: int = 2000) -> str:
-        """
-        构建上下文字符串
-        
-        Args:
-            docs: 文档列表
-            max_length: 最大长度
-            
-        Returns:
-            格式化的上下文字符串
-        """
+    def build_context(self, docs: List[Document], max_chars: Optional[int] = None) -> str:
+        max_chars = max_chars or self.context_max_chars
         if not docs:
-            return "暂无相关食谱信息。"
-        
+            return "暂无参考资料。"
+
         context_parts = []
         current_length = 0
-        
-        for i, doc in enumerate(docs, 1):
-            # 添加元数据信息
-            metadata_info = f"【食谱 {i}】"
-            if 'dish_name' in doc.metadata:
-                metadata_info += f" {doc.metadata['dish_name']}"
-            if 'category' in doc.metadata:
-                metadata_info += f" | 分类: {doc.metadata['category']}"
-            if 'difficulty' in doc.metadata:
-                metadata_info += f" | 难度: {doc.metadata['difficulty']}"
-            
-            # 构建文档文本
-            doc_text = f"{metadata_info}\n{doc.page_content}\n"
-            
-            # 检查长度限制
-            if current_length + len(doc_text) > max_length:
+        for index, doc in enumerate(self._dedupe_docs(docs), 1):
+            metadata = doc.metadata
+            header = self._format_context_header(index, metadata)
+            content = doc.page_content.strip()
+            available_chars = max_chars - current_length - len(header) - 32
+            if available_chars <= 0:
                 break
-            
-            context_parts.append(doc_text)
-            current_length += len(doc_text)
-        
-        return "\n" + "="*50 + "\n".join(context_parts)
+            if len(content) > available_chars:
+                content = content[:available_chars].rstrip() + "\n...（已按上下文长度截断）"
+
+            block = f"{header}\n内容:\n{content}\n"
+            context_parts.append(block)
+            current_length += len(block)
+            if current_length >= max_chars:
+                break
+
+        return "\n---\n".join(context_parts)
+
+    def format_sources(self, docs: List[Document]) -> str:
+        lines = []
+        for index, doc in enumerate(self._dedupe_docs(docs), 1):
+            metadata = doc.metadata
+            lines.append(
+                f"[{index}] {self._source_label(metadata)}, "
+                f"{self._page_label(metadata)}, "
+                f"文档类型: {metadata.get('doc_type', 'unknown')}, "
+                f"chunk_id: {metadata.get('chunk_id', 'unknown')}"
+            )
+        return "\n".join(lines) if lines else "- 无"
+
+    def _answer_prompt(self) -> ChatPromptTemplate:
+        return ChatPromptTemplate.from_messages([
+            ("system", FINANCIAL_RAG_PROMPT),
+            (
+                "human",
+                "用户问题:\n{question}\n\n参考资料:\n{context}\n\n请基于参考资料回答。",
+            ),
+        ])
+
+    def _format_context_header(self, index: int, metadata: Dict[str, Any]) -> str:
+        headings = metadata.get("headings") or []
+        if isinstance(headings, str):
+            headings_text = headings
+        else:
+            headings_text = " > ".join(str(item) for item in headings if item)
+        if not headings_text:
+            headings_text = "无"
+
+        return (
+            f"[{index}]\n"
+            f"文件: {self._source_label(metadata)}\n"
+            f"页码: {self._page_label(metadata)}\n"
+            f"文档类型: {metadata.get('doc_type', 'unknown')}\n"
+            f"标题路径: {headings_text}\n"
+            f"chunk_id: {metadata.get('chunk_id', 'unknown')}\n"
+            f"RRF分数: {metadata.get('rrf_score', 'unknown')}"
+        )
+
+    def _source_label(self, metadata: Dict[str, Any]) -> str:
+        return (
+            metadata.get("file_name")
+            or metadata.get("relative_path")
+            or metadata.get("source")
+            or "unknown"
+        )
+
+    def _page_label(self, metadata: Dict[str, Any]) -> str:
+        page_start = metadata.get("page_start")
+        page_end = metadata.get("page_end")
+        if page_start and page_end and page_start != page_end:
+            return f"p.{page_start}-p.{page_end}"
+        if page_start:
+            return f"p.{page_start}"
+        if page_end:
+            return f"p.{page_end}"
+        return "页码未知"
+
+    def _dedupe_docs(self, docs: Iterable[Document]) -> List[Document]:
+        seen = set()
+        deduped = []
+        for doc in docs:
+            key = (
+                doc.metadata.get("chunk_id")
+                or doc.metadata.get("content_hash")
+                or doc.page_content
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(doc)
+        return deduped
+
+    # Backward-compatible aliases for older call sites.
+    def generate_basic_answer(self, query: str, context_docs: List[Document]) -> str:
+        return self.generate_answer(query, context_docs)
+
+    def generate_basic_answer_stream(self, query: str, context_docs: List[Document]):
+        return self.generate_answer_stream(query, context_docs)

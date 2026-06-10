@@ -11,18 +11,26 @@ logger = logging.getLogger(__name__)
 class RetrievalOptimizationModule:
     """Hybrid retrieval with dense vector search, local BM25, and RRF."""
 
-    def __init__(self, vectorstore: Any, chunks: List[Document]):
+    def __init__(
+        self,
+        vectorstore: Any,
+        chunks: List[Document],
+        dense_k: int = 8,
+        bm25_k: int = 8,
+    ):
         self.vectorstore = vectorstore
         self.chunks = chunks
+        self.dense_k = dense_k
+        self.bm25_k = bm25_k
         self.setup_retrievers()
 
     def setup_retrievers(self):
         logger.info("Setting up dense and BM25 retrievers.")
         self.vector_retriever = self.vectorstore.as_retriever(
             search_type="similarity",
-            search_kwargs={"k": 5},
+            search_kwargs={"k": self.dense_k},
         )
-        self.bm25_retriever = BM25Retriever.from_documents(self.chunks, k=5)
+        self.bm25_retriever = BM25Retriever.from_documents(self.chunks, k=self.bm25_k)
 
     def hybrid_search(self, query: str, top_k: int = 3) -> List[Document]:
         vector_docs = self.vector_retriever.invoke(query)

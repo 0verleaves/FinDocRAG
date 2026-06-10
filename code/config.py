@@ -47,9 +47,13 @@ class RAGConfig:
 
     # 检索配置
     top_k: int = 3
+    answer_top_k: int = 5
+    retrieval_dense_k: int = 8
+    retrieval_bm25_k: int = 8
 
     # 生成配置
     max_tokens: int = 2048
+    context_max_chars: int = 8000
 
     def __post_init__(self):
         """初始化后的处理"""
@@ -91,7 +95,11 @@ class RAGConfig:
             'embedding_retry_backoff_seconds': self.embedding_retry_backoff_seconds,
             'llm_model': self.llm_model,
             'top_k': self.top_k,
-            'max_tokens': self.max_tokens
+            'answer_top_k': self.answer_top_k,
+            'retrieval_dense_k': self.retrieval_dense_k,
+            'retrieval_bm25_k': self.retrieval_bm25_k,
+            'max_tokens': self.max_tokens,
+            'context_max_chars': self.context_max_chars
         }
 
 # 默认配置实例

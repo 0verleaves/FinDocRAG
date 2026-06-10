@@ -112,6 +112,7 @@ class RecipeRAGSystem:
             self.generation_module = GenerationIntegrationModule(
                 model_name=self.config.llm_model,
                 max_tokens=self.config.max_tokens,
+                context_max_chars=self.config.context_max_chars,
             )
         print("系统初始化完成。")
 
@@ -143,7 +144,7 @@ class RecipeRAGSystem:
                 print("已复用现有 Qdrant 索引，并从 chunk cache 加载 BM25 文本。")
                 chunks = self.index_module.load_chunk_cache()
                 self.data_module.load_cached_chunks(chunks, source_signature)
-                self.retrieval_module = RetrievalOptimizationModule(vectorstore, chunks)
+                self.retrieval_module = self._create_retrieval_module(vectorstore, chunks)
                 self._print_statistics()
                 print("知识库构建完成。")
                 logger.info("Knowledge base reused in %.2fs", time.perf_counter() - build_start)
@@ -188,40 +189,37 @@ class RecipeRAGSystem:
         else:
             print("Qdrant 索引内容无变化，已复用现有索引。")
 
-        self.retrieval_module = RetrievalOptimizationModule(vectorstore, chunks)
+        self.retrieval_module = self._create_retrieval_module(vectorstore, chunks)
         self._print_statistics()
         print("知识库构建完成。")
 
-    def ask_question(self, question: str, stream: bool = False):
+    def ask_question(
+        self,
+        question: str,
+        stream: bool = False,
+        top_k: Optional[int] = None,
+        show_context: bool = False,
+    ):
         if not all([self.retrieval_module, self.generation_module]):
             raise ValueError("请先构建知识库并初始化生成模块。")
 
-        route_type = self.generation_module.query_router(question)
-        rewritten_query = question if route_type == "list" else self.generation_module.query_rewrite(question)
-        filters = self._extract_filters_from_query(question)
-
-        if filters:
-            relevant_chunks = self.retrieval_module.metadata_filtered_search(
-                rewritten_query,
-                filters,
-                top_k=self.config.top_k,
-            )
-        else:
-            relevant_chunks = self.retrieval_module.hybrid_search(rewritten_query, top_k=self.config.top_k)
+        top_k = top_k or self.config.answer_top_k
+        relevant_chunks = self.retrieval_module.hybrid_search(question, top_k=top_k)
 
         if not relevant_chunks:
             return "抱歉，没有在知识库中找到相关信息。"
 
         relevant_docs = self.data_module.get_parent_documents(relevant_chunks)
-        if route_type == "list":
-            return self.generation_module.generate_list_answer(question, relevant_docs)
-        if route_type == "detail":
-            if stream:
-                return self.generation_module.generate_step_by_step_answer_stream(question, relevant_docs)
-            return self.generation_module.generate_step_by_step_answer(question, relevant_docs)
+        if show_context:
+            print("\n检索上下文:")
+            print(self.generation_module.build_context(relevant_docs))
+            print("\n参考来源:")
+            print(self.generation_module.format_sources(relevant_docs))
+            print("")
+
         if stream:
-            return self.generation_module.generate_basic_answer_stream(question, relevant_docs)
-        return self.generation_module.generate_basic_answer(question, relevant_docs)
+            return self.generation_module.generate_answer_stream(question, relevant_docs)
+        return self.generation_module.generate_answer(question, relevant_docs)
 
     def search_by_category(self, category: str, query: str = "") -> List[str]:
         if not self.retrieval_module:
@@ -243,7 +241,7 @@ class RecipeRAGSystem:
         if not all([self.retrieval_module, self.generation_module]):
             raise ValueError("请先构建知识库并初始化生成模块。")
         docs = self.retrieval_module.hybrid_search(dish_name, top_k=3)
-        return self.generation_module.generate_basic_answer(f"{dish_name} 相关信息是什么？", docs)
+        return self.generation_module.generate_answer(f"{dish_name} 相关信息是什么？", docs)
 
     def run_interactive(self):
         self.initialize_system(include_generation=True)
@@ -260,11 +258,11 @@ class RecipeRAGSystem:
                 use_stream = stream_choice != "n"
                 print("\n回答:")
                 if use_stream:
-                    for chunk in self.ask_question(user_input, stream=True):
+                    for chunk in self.ask_question(user_input, stream=True, top_k=self.config.answer_top_k):
                         print(chunk, end="", flush=True)
                     print("\n")
                 else:
-                    print(f"{self.ask_question(user_input, stream=False)}\n")
+                    print(f"{self.ask_question(user_input, stream=False, top_k=self.config.answer_top_k)}\n")
             except KeyboardInterrupt:
                 break
             except Exception as exc:
@@ -305,11 +303,23 @@ class RecipeRAGSystem:
         print(f"   解析失败文档数: {stats['failed_documents']}")
         print(f"   Parser warning 数: {stats['warning_count']}")
 
+    def _create_retrieval_module(self, vectorstore, chunks: List):
+        return RetrievalOptimizationModule(
+            vectorstore,
+            chunks,
+            dense_k=self.config.retrieval_dense_k,
+            bm25_k=self.config.retrieval_bm25_k,
+        )
+
 
 def main():
     parser = argparse.ArgumentParser(description="Run the local RAG system.")
     parser.add_argument("--build-index", action="store_true", help="Only build/reuse chunks and Qdrant index.")
     parser.add_argument("--no-index", action="store_true", help="Parse and chunk documents without Qdrant indexing.")
+    parser.add_argument("--ask", default=None, help="Ask one financial RAG question and exit.")
+    parser.add_argument("--top-k", type=int, default=None, help="Number of retrieved chunks used for answering.")
+    parser.add_argument("--show-context", action="store_true", help="Print retrieved context before the answer.")
+    parser.add_argument("--no-stream", action="store_true", help="Disable streaming output for --ask.")
     parser.add_argument("--limit", type=int, default=None, help="Limit the number of PDF files to process.")
     parser.add_argument("--offset", type=int, default=0, help="Skip this many matched PDF files before processing.")
     parser.add_argument("--file", dest="file_filter", default=None, help="Process one matching PDF path or file name.")
@@ -332,6 +342,32 @@ def main():
             )
             rag_system.initialize_system(include_generation=False, include_index=not args.no_index)
             rag_system.build_knowledge_base(build_index=not args.no_index)
+            return
+
+        if args.ask:
+            rag_system = RecipeRAGSystem(
+                require_api_key=True,
+                limit=args.limit,
+                offset=args.offset,
+                file_filter=args.file_filter,
+                parser_mode=args.parser_mode,
+            )
+            rag_system.initialize_system(include_generation=True, include_index=True)
+            rag_system.build_knowledge_base(build_index=True)
+            use_stream = not args.no_stream
+            response = rag_system.ask_question(
+                args.ask,
+                stream=use_stream,
+                top_k=args.top_k,
+                show_context=args.show_context,
+            )
+            print("\n回答:")
+            if use_stream:
+                for chunk in response:
+                    print(chunk, end="", flush=True)
+                print("")
+            else:
+                print(response)
             return
 
         rag_system = RecipeRAGSystem(
