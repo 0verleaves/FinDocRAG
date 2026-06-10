@@ -29,12 +29,20 @@ class RAGConfig:
     docling_do_table_structure: bool = False
     docling_batch_size: int = 1
     docling_queue_max_size: int = 8
+    docling_cache_enabled: bool = True
+    docling_cache_path: str = str(CODE_ROOT / "docling_cache")
     chunk_strategy: str = "docling_hybrid_v1"
     chunk_tokenizer_model: str = "BAAI/bge-m3"
     chunk_max_tokens: int = 1024
+    embedding_provider: str = "siliconflow"
     embedding_model: str = "BAAI/bge-m3"
     embedding_dimension: int = 1024
     embedding_device: str = "cpu"
+    embedding_base_url: str = "https://api.siliconflow.cn/v1"
+    embedding_api_key_file: str = str(CODE_ROOT / "siliconflow_api_key.txt")
+    embedding_timeout_seconds: int = 120
+    embedding_max_retries: int = 3
+    embedding_retry_backoff_seconds: float = 2.0
     llm_model: str = "kimi-k2.5"
 
     # 检索配置
@@ -67,12 +75,20 @@ class RAGConfig:
             'docling_do_table_structure': self.docling_do_table_structure,
             'docling_batch_size': self.docling_batch_size,
             'docling_queue_max_size': self.docling_queue_max_size,
+            'docling_cache_enabled': self.docling_cache_enabled,
+            'docling_cache_path': self.docling_cache_path,
             'chunk_strategy': self.chunk_strategy,
             'chunk_tokenizer_model': self.chunk_tokenizer_model,
             'chunk_max_tokens': self.chunk_max_tokens,
+            'embedding_provider': self.embedding_provider,
             'embedding_model': self.embedding_model,
             'embedding_dimension': self.embedding_dimension,
             'embedding_device': self.embedding_device,
+            'embedding_base_url': self.embedding_base_url,
+            'embedding_api_key_file': self.embedding_api_key_file,
+            'embedding_timeout_seconds': self.embedding_timeout_seconds,
+            'embedding_max_retries': self.embedding_max_retries,
+            'embedding_retry_backoff_seconds': self.embedding_retry_backoff_seconds,
             'llm_model': self.llm_model,
             'top_k': self.top_k,
             'max_tokens': self.max_tokens

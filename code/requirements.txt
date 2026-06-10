@@ -1,17 +1,23 @@
-langchain==0.3.26
-langchain-huggingface==0.3.1
-langchain-text-splitters==0.3.8
-langchain-unstructured==0.1.6
-langchain-community==0.3.27
-langchain-qdrant==1.1.0
-faiss-cpu>=1.7.0
-docling==2.97.0
-qdrant-client==1.18.0
-unstructured==0.18.11
-Markdown==3.8.2
-sentence-transformers>=3.0.0
-transformers>=4.40.0
-lazy_loader==0.4
-rank_bm25==0.2.2
-openai>=1.86.0,<2.0.0
-pypdf>=4.0.0
+# Core LangChain runtime
+langchain>=0.3.26,<0.4
+langchain-community>=0.3.27,<0.4
+langchain-core>=1.4.1,<2
+
+# Document parsing and chunking
+docling>=2.97.0,<3
+docling-core>=2.79.0,<3
+transformers>=4.40.0,<6
+
+# Vector index and retrieval
+langchain-qdrant>=1.1.0,<2
+qdrant-client>=1.18.0,<2
+rank-bm25>=0.2.2,<0.3
+
+# Embeddings
+openai>=1.109.1,<2
+langchain-huggingface>=0.3.1,<0.4
+sentence-transformers>=5.5.1,<6
+
+# App configuration and fallback PDF parser
+python-dotenv>=1.2.2,<2
+pypdf>=6.12.2,<7

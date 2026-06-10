@@ -1,7 +1,9 @@
 api_key.txt
+siliconflow_api_key.txt
 vector_index
 vector_index_pdf
 ingestion_reports/
 __pycache__/
 qdrant_storage/
 index_manifests/
+docling_cache/

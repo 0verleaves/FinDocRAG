@@ -33,6 +33,8 @@ def main():
         docling_do_table_structure=DEFAULT_CONFIG.docling_do_table_structure,
         docling_batch_size=DEFAULT_CONFIG.docling_batch_size,
         docling_queue_max_size=DEFAULT_CONFIG.docling_queue_max_size,
+        docling_cache_enabled=DEFAULT_CONFIG.docling_cache_enabled,
+        docling_cache_path=DEFAULT_CONFIG.docling_cache_path,
         chunk_tokenizer_model=DEFAULT_CONFIG.chunk_tokenizer_model,
         chunk_max_tokens=DEFAULT_CONFIG.chunk_max_tokens,
     )
@@ -45,6 +47,10 @@ def main():
     print(f"Candidate PDF files: {stats['total_candidate_files']}")
     print(f"Build scope: {stats['build_scope']}")
     print(f"Parser mode: {stats['parser_mode']}")
+    print(f"Docling cache enabled: {stats['docling_cache_enabled']}")
+    print(f"Docling cache hits: {stats['docling_cache_hits']}")
+    print(f"Docling cache misses: {stats['docling_cache_misses']}")
+    print(f"Docling cache hit rate: {stats['docling_cache_hit_rate']:.1%}")
     print(f"Selected files: {len(stats['selected_files'])}")
     print(f"Pages: {stats['total_pages']}")
     print(f"Characters: {stats['total_characters']}")

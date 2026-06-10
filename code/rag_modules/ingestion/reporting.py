@@ -38,6 +38,10 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
         f"- Candidate files: {stats.get('total_candidate_files', 0)}",
         f"- Build scope: {stats.get('build_scope', 'unknown')}",
         f"- Parser mode: {stats.get('parser_mode', 'unknown')}",
+        f"- Docling cache enabled: {stats.get('docling_cache_enabled', False)}",
+        f"- Docling cache hits: {stats.get('docling_cache_hits', 0)}",
+        f"- Docling cache misses: {stats.get('docling_cache_misses', 0)}",
+        f"- Docling cache hit rate: {stats.get('docling_cache_hit_rate', 0):.1%}",
         f"- Selected files: {len(stats.get('selected_files', []))}",
         f"- Pages: {stats.get('total_pages', 0)}",
         f"- Characters: {stats.get('total_characters', 0)}",
@@ -90,6 +94,7 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
             f" {record.get('parser_version', '')}, "
             f"mode={record.get('parser_mode', 'unknown')}, "
             f"pages={record.get('page_count')}, chars={record.get('char_count')}, "
+            f"cache_hit={record.get('docling_cache_hit')}, "
             f"doc_type={record.get('doc_type')}, "
             f"quality={record.get('parse_quality', 'unknown')}"
         )

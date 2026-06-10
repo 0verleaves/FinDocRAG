@@ -1,6 +1,7 @@
 import json
 import logging
 import shutil
+import time
 from hashlib import sha256
 from copy import deepcopy
 from datetime import datetime
@@ -8,10 +9,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from langchain_core.documents import Document
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
+
+from .embeddings import create_embeddings
 
 
 logger = logging.getLogger(__name__)
@@ -27,8 +29,14 @@ class IndexConstructionModule:
         collection_name: str = "finance_docs",
         manifest_path: str = "./index_manifests/finance_docs_manifest.json",
         chunk_cache_path: str = "./index_manifests/finance_docs_chunks.jsonl",
+        embedding_provider: str = "siliconflow",
         embedding_dimension: int = 1024,
         embedding_device: str = "cpu",
+        embedding_base_url: str = "https://api.siliconflow.cn/v1",
+        embedding_api_key_file: str = "./siliconflow_api_key.txt",
+        embedding_timeout_seconds: int = 120,
+        embedding_max_retries: int = 3,
+        embedding_retry_backoff_seconds: float = 2.0,
         batch_size: int = 32,
     ):
         self.model_name = model_name
@@ -36,8 +44,14 @@ class IndexConstructionModule:
         self.collection_name = collection_name
         self.manifest_path = Path(manifest_path).resolve()
         self.chunk_cache_path = Path(chunk_cache_path).resolve()
+        self.embedding_provider = embedding_provider
         self.embedding_dimension = embedding_dimension
         self.embedding_device = embedding_device
+        self.embedding_base_url = embedding_base_url
+        self.embedding_api_key_file = str(Path(embedding_api_key_file).resolve())
+        self.embedding_timeout_seconds = embedding_timeout_seconds
+        self.embedding_max_retries = embedding_max_retries
+        self.embedding_retry_backoff_seconds = embedding_retry_backoff_seconds
         self.batch_size = batch_size
         self.embeddings = None
         self.vectorstore: Optional[QdrantVectorStore] = None
@@ -45,11 +59,22 @@ class IndexConstructionModule:
         self._last_manifest: Optional[Dict[str, Any]] = None
 
     def setup_embeddings(self):
-        logger.info("Initializing embedding model: %s", self.model_name)
-        self.embeddings = HuggingFaceEmbeddings(
+        logger.info(
+            "Initializing embedding provider=%s model=%s base_url=%s",
+            self.embedding_provider,
+            self.model_name,
+            self.embedding_base_url if self.embedding_provider == "siliconflow" else "local",
+        )
+        self.embeddings = create_embeddings(
+            provider=self.embedding_provider,
             model_name=self.model_name,
-            model_kwargs={"device": self.embedding_device},
-            encode_kwargs={"normalize_embeddings": True},
+            embedding_dimension=self.embedding_dimension,
+            embedding_device=self.embedding_device,
+            base_url=self.embedding_base_url,
+            api_key_file=self.embedding_api_key_file,
+            timeout_seconds=self.embedding_timeout_seconds,
+            max_retries=self.embedding_max_retries,
+            retry_backoff_seconds=self.embedding_retry_backoff_seconds,
         )
 
     def build_expected_manifest(
@@ -77,9 +102,11 @@ class IndexConstructionModule:
             "chunk_strategy": chunk_strategy,
             "chunk_tokenizer_model": chunk_tokenizer_model,
             "chunk_max_tokens": chunk_max_tokens,
+            "embedding_provider": self.embedding_provider,
+            "embedding_base_url": self._manifest_embedding_base_url(),
             "embedding_model": self.model_name,
             "embedding_dimension": self.embedding_dimension,
-            "embedding_device": self.embedding_device,
+            "embedding_device": self._manifest_embedding_device(),
             "vector_db": "qdrant_local",
             "qdrant_path": self.qdrant_path,
             "qdrant_collection_name": self.collection_name,
@@ -87,6 +114,7 @@ class IndexConstructionModule:
             "file_hashes": file_hashes,
             "document_count": len(document_records),
             "chunk_count": len(chunks),
+            "documents": self._manifest_documents(chunks),
             "build_scope": build_scope,
             "selected_files": selected_files or [],
             "processed_files": sorted(file_hashes.keys()),
@@ -112,9 +140,11 @@ class IndexConstructionModule:
             "chunk_strategy": chunk_strategy,
             "chunk_tokenizer_model": chunk_tokenizer_model,
             "chunk_max_tokens": chunk_max_tokens,
+            "embedding_provider": self.embedding_provider,
+            "embedding_base_url": self._manifest_embedding_base_url(),
             "embedding_model": self.model_name,
             "embedding_dimension": self.embedding_dimension,
-            "embedding_device": self.embedding_device,
+            "embedding_device": self._manifest_embedding_device(),
             "vector_db": "qdrant_local",
             "qdrant_path": self.qdrant_path,
             "qdrant_collection_name": self.collection_name,
@@ -182,6 +212,31 @@ class IndexConstructionModule:
         logger.info("Loaded %s chunks from cache: %s", len(chunks), self.chunk_cache_path)
         return chunks
 
+    def load_reusable_chunks_by_file(self, expected_source_manifest: Dict[str, Any]) -> Dict[str, List[Document]]:
+        current_manifest = self._read_manifest()
+        if current_manifest is None or not self.chunk_cache_path.exists():
+            return {}
+
+        chunk_keys = [
+            "parser_name",
+            "parser_mode",
+            "parser_options",
+            "chunk_strategy",
+            "chunk_tokenizer_model",
+            "chunk_max_tokens",
+        ]
+        for key in chunk_keys:
+            if current_manifest.get(key) != expected_source_manifest.get(key):
+                logger.info("Chunk cache cannot be reused, mismatch at key: %s", key)
+                return {}
+
+        cache_hash = current_manifest.get("chunk_cache_hash")
+        if not cache_hash or self._file_hash(self.chunk_cache_path) != cache_hash:
+            logger.info("Chunk cache cannot be reused because the cache hash is stale.")
+            return {}
+
+        return self._chunks_by_relative_path(self.load_chunk_cache())
+
     def load_index(self, expected_manifest: Optional[Dict[str, Any]] = None):
         if expected_manifest is not None and not self._is_index_current(expected_manifest):
             return None
@@ -197,9 +252,83 @@ class IndexConstructionModule:
             collection_name=self.collection_name,
             embedding=self.embeddings,
             distance=models.Distance.COSINE,
+            validate_embeddings=False,
+            validate_collection_config=False,
         )
         logger.info("Loaded Qdrant collection: %s", self.collection_name)
         return self.vectorstore
+
+    def build_or_update_vector_index(self, chunks: List[Document], manifest: Dict[str, Any]):
+        if not self._can_incrementally_update(manifest):
+            return self.build_vector_index(chunks, manifest), "rebuilt"
+
+        current_manifest = self._read_manifest() or {}
+        current_chunks = self.load_chunk_cache()
+        current_docs = self._documents_by_relative_path(
+            current_manifest.get("documents") or self._manifest_documents(current_chunks)
+        )
+        target_docs = self._documents_by_relative_path(manifest.get("documents") or [])
+
+        removed_or_changed_docs = [
+            current_doc
+            for relative_path, current_doc in current_docs.items()
+            if (
+                relative_path not in target_docs
+                or current_doc.get("file_hash") != target_docs[relative_path].get("file_hash")
+            )
+        ]
+        new_or_changed_paths = {
+            relative_path
+            for relative_path, target_doc in target_docs.items()
+            if (
+                relative_path not in current_docs
+                or current_docs[relative_path].get("file_hash") != target_doc.get("file_hash")
+            )
+        }
+        chunks_to_add = [
+            chunk
+            for chunk in chunks
+            if chunk.metadata.get("relative_path") in new_or_changed_paths
+        ]
+
+        if not self.embeddings:
+            self.setup_embeddings()
+        self.vectorstore = QdrantVectorStore(
+            client=self._get_client(),
+            collection_name=self.collection_name,
+            embedding=self.embeddings,
+            distance=models.Distance.COSINE,
+            validate_embeddings=False,
+            validate_collection_config=False,
+        )
+
+        deleted_points = 0
+        for doc in removed_or_changed_docs:
+            deleted_points += self._delete_doc_points(doc)
+        if deleted_points:
+            logger.info("Deleted %s stale Qdrant points.", deleted_points)
+
+        if chunks_to_add:
+            self._add_chunk_batches(chunks_to_add)
+        else:
+            logger.info("No new or changed chunks need embedding.")
+
+        manifest_with_cache = deepcopy(manifest)
+        manifest_with_cache["chunk_cache_hash"] = self._write_chunk_cache(chunks)
+        self._save_manifest(manifest_with_cache)
+
+        point_count = self._point_count()
+        if point_count != len(chunks):
+            logger.warning(
+                "Incremental index point count mismatch after update: actual=%s expected=%s",
+                point_count,
+                len(chunks),
+            )
+        else:
+            logger.info("Incremental Qdrant index update complete.")
+        if deleted_points or chunks_to_add:
+            return self.vectorstore, "incremental_updated"
+        return self.vectorstore, "unchanged"
 
     def build_vector_index(self, chunks: List[Document], manifest: Dict[str, Any]):
         if not chunks:
@@ -228,20 +357,11 @@ class IndexConstructionModule:
             collection_name=self.collection_name,
             embedding=self.embeddings,
             distance=models.Distance.COSINE,
+            validate_embeddings=False,
+            validate_collection_config=False,
         )
 
-        indexed = 0
-        batch_number = 1
-        while indexed < len(chunks):
-            batch = chunks[indexed: indexed + self.batch_size]
-            self.vectorstore.add_documents(
-                batch,
-                ids=[self._point_id(chunk) for chunk in batch],
-                batch_size=self.batch_size,
-            )
-            indexed += len(batch)
-            logger.info("Indexed chunk batch %s: %s/%s", batch_number, indexed, len(chunks))
-            batch_number += 1
+        self._add_chunk_batches(chunks)
 
         manifest_with_cache = deepcopy(manifest)
         manifest_with_cache["chunk_cache_hash"] = self._write_chunk_cache(chunks)
@@ -379,6 +499,9 @@ class IndexConstructionModule:
         chunk_id = chunk.metadata.get("chunk_id")
         if not chunk_id:
             chunk_id = sha256(chunk.page_content.encode("utf-8")).hexdigest()
+        return self._point_id_from_chunk_id(str(chunk_id))
+
+    def _point_id_from_chunk_id(self, chunk_id: str) -> int:
         return int(str(chunk_id)[:16], 16)
 
     def _comparable_manifest(self, manifest: Dict[str, Any]) -> Dict[str, Any]:
@@ -387,3 +510,140 @@ class IndexConstructionModule:
         comparable.pop("point_count", None)
         comparable.pop("chunk_cache_hash", None)
         return comparable
+
+    def _can_incrementally_update(self, expected_manifest: Dict[str, Any]) -> bool:
+        current_manifest = self._read_manifest()
+        if current_manifest is None:
+            logger.info("Cannot incrementally update because index manifest is missing.")
+            return False
+        if not self._collection_exists():
+            logger.info("Cannot incrementally update because collection is missing.")
+            return False
+        if not self.chunk_cache_path.exists():
+            logger.info("Cannot incrementally update because chunk cache is missing.")
+            return False
+
+        compatible_keys = [
+            "parser_name",
+            "parser_mode",
+            "parser_options",
+            "chunk_strategy",
+            "chunk_tokenizer_model",
+            "chunk_max_tokens",
+            "embedding_provider",
+            "embedding_base_url",
+            "embedding_model",
+            "embedding_dimension",
+            "embedding_device",
+            "vector_db",
+            "qdrant_path",
+            "qdrant_collection_name",
+            "distance",
+            "batch_size",
+            "chunk_cache_path",
+        ]
+        for key in compatible_keys:
+            if current_manifest.get(key) != expected_manifest.get(key):
+                logger.info("Cannot incrementally update, mismatch at key: %s", key)
+                return False
+
+        cache_hash = current_manifest.get("chunk_cache_hash")
+        if not cache_hash or self._file_hash(self.chunk_cache_path) != cache_hash:
+            logger.info("Cannot incrementally update because chunk cache is stale.")
+            return False
+
+        return True
+
+    def _add_chunk_batches(self, chunks: List[Document]) -> None:
+        indexed = 0
+        batch_number = 1
+        total_start = time.perf_counter()
+        while indexed < len(chunks):
+            batch = chunks[indexed: indexed + self.batch_size]
+            batch_start = time.perf_counter()
+            self.vectorstore.add_documents(
+                batch,
+                ids=[self._point_id(chunk) for chunk in batch],
+                batch_size=self.batch_size,
+            )
+            elapsed = time.perf_counter() - batch_start
+            indexed += len(batch)
+            logger.info(
+                "Indexed chunk batch %s: %s/%s in %.2fs",
+                batch_number,
+                indexed,
+                len(chunks),
+                elapsed,
+            )
+            batch_number += 1
+        logger.info("Embedded and indexed %s chunks in %.2fs", len(chunks), time.perf_counter() - total_start)
+
+    def _delete_doc_points(self, doc: Dict[str, Any]) -> int:
+        chunk_ids = doc.get("chunk_ids") or []
+        point_ids = [self._point_id_from_chunk_id(str(chunk_id)) for chunk_id in chunk_ids if chunk_id]
+        if not point_ids:
+            return 0
+        self._get_client().delete(
+            collection_name=self.collection_name,
+            points_selector=models.PointIdsList(points=point_ids),
+        )
+        logger.info(
+            "Deleted %s points for document: %s",
+            len(point_ids),
+            doc.get("relative_path") or doc.get("doc_id"),
+        )
+        return len(point_ids)
+
+    def _manifest_documents(self, chunks: List[Document]) -> List[Dict[str, Any]]:
+        by_doc: Dict[str, Dict[str, Any]] = {}
+        for chunk in chunks:
+            metadata = chunk.metadata
+            relative_path = metadata.get("relative_path")
+            if not relative_path:
+                continue
+            item = by_doc.setdefault(
+                relative_path,
+                {
+                    "relative_path": relative_path,
+                    "file_hash": metadata.get("file_hash"),
+                    "doc_id": metadata.get("doc_id"),
+                    "source": metadata.get("source"),
+                    "file_name": metadata.get("file_name"),
+                    "doc_type": metadata.get("doc_type"),
+                    "page_count": metadata.get("page_count"),
+                    "char_count": metadata.get("char_count"),
+                    "chunk_ids": [],
+                    "chunk_count": 0,
+                },
+            )
+            chunk_id = metadata.get("chunk_id")
+            if chunk_id:
+                item["chunk_ids"].append(chunk_id)
+            item["chunk_count"] += 1
+        return [by_doc[key] for key in sorted(by_doc)]
+
+    def _documents_by_relative_path(self, documents: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        return {
+            document["relative_path"]: document
+            for document in documents
+            if document.get("relative_path")
+        }
+
+    def _chunks_by_relative_path(self, chunks: List[Document]) -> Dict[str, List[Document]]:
+        by_file: Dict[str, List[Document]] = {}
+        for chunk in chunks:
+            relative_path = chunk.metadata.get("relative_path")
+            if not relative_path:
+                continue
+            by_file.setdefault(relative_path, []).append(chunk)
+        return by_file
+
+    def _manifest_embedding_base_url(self) -> Optional[str]:
+        if self.embedding_provider == "siliconflow":
+            return self.embedding_base_url.rstrip("/")
+        return None
+
+    def _manifest_embedding_device(self) -> Optional[str]:
+        if self.embedding_provider == "local_huggingface":
+            return self.embedding_device
+        return None

@@ -10,6 +10,8 @@ from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
 
+from .docling_cache import DoclingDocumentCache
+
 
 @dataclass
 class DoclingLoadResult:
@@ -23,6 +25,9 @@ class DoclingLoadResult:
     parser_options: Dict[str, Any]
     warnings: List[str]
     error: Optional[str] = None
+    cache_hit: bool = False
+    cache_key: Optional[str] = None
+    cache_path: Optional[str] = None
 
 
 class _WarningCaptureHandler(logging.Handler):
@@ -102,9 +107,41 @@ def load_docling_document(
     converter: Optional[DocumentConverter] = None,
     parser_mode: str = "docling_no_ocr",
     parser_options: Optional[Dict[str, Any]] = None,
+    cache_dir: Optional[Path] = None,
+    cache_enabled: bool = False,
+    relative_path: Optional[str] = None,
+    file_hash: Optional[str] = None,
 ) -> DoclingLoadResult:
     parser_version = get_docling_version()
     parser_options = parser_options or build_parser_options(parser_mode)
+    docling_cache = None
+    if cache_enabled and cache_dir and relative_path and file_hash:
+        docling_cache = DoclingDocumentCache(cache_dir)
+        cache_entry = docling_cache.load(
+            relative_path=relative_path,
+            file_hash=file_hash,
+            parser_version=parser_version,
+            parser_mode=parser_mode,
+            parser_options=parser_options,
+        )
+        if cache_entry is not None:
+            markdown_text = _export_markdown(cache_entry.document)
+            warnings = list(cache_entry.metadata.get("parser_warnings", []))
+            return DoclingLoadResult(
+                document=cache_entry.document,
+                markdown_text=markdown_text,
+                preview_text=markdown_text[:4000],
+                page_count=_page_count(cache_entry.document),
+                char_count=len(markdown_text),
+                parser_version=parser_version,
+                parser_mode=parser_mode,
+                parser_options=parser_options,
+                warnings=warnings,
+                cache_hit=True,
+                cache_key=cache_entry.cache_key,
+                cache_path=str(cache_entry.document_path),
+            )
+
     converter = converter or create_docling_converter(**parser_options)
     warning_handler = _WarningCaptureHandler()
     warning_handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
@@ -118,6 +155,21 @@ def load_docling_document(
         document = result.document
         markdown_text = _export_markdown(document)
         warnings = _combined_warnings(warning_handler.messages, stderr_buffer.getvalue())
+        cache_key = None
+        cache_path = None
+        if docling_cache is not None:
+            cache_key = docling_cache.save(
+                document=document,
+                relative_path=relative_path or file_path.name,
+                file_hash=file_hash or "",
+                parser_version=parser_version,
+                parser_mode=parser_mode,
+                parser_options=parser_options,
+                page_count=_page_count(document),
+                char_count=len(markdown_text),
+                warnings=warnings,
+            )
+            cache_path = str(docling_cache.cache_dir / f"{cache_key}.docling.json")
         return DoclingLoadResult(
             document=document,
             markdown_text=markdown_text,
@@ -128,6 +180,9 @@ def load_docling_document(
             parser_mode=parser_mode,
             parser_options=parser_options,
             warnings=warnings,
+            cache_hit=False,
+            cache_key=cache_key,
+            cache_path=cache_path,
         )
     except Exception as exc:
         warnings = _combined_warnings(warning_handler.messages, stderr_buffer.getvalue())

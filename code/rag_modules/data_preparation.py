@@ -39,6 +39,8 @@ class DataPreparationModule:
         docling_do_table_structure: bool = True,
         docling_batch_size: int = 1,
         docling_queue_max_size: int = 8,
+        docling_cache_enabled: bool = True,
+        docling_cache_path: Optional[str] = None,
         chunk_tokenizer_model: str = "BAAI/bge-m3",
         chunk_max_tokens: int = 1024,
     ):
@@ -50,6 +52,8 @@ class DataPreparationModule:
         self.docling_do_table_structure = docling_do_table_structure
         self.docling_batch_size = docling_batch_size
         self.docling_queue_max_size = docling_queue_max_size
+        self.docling_cache_enabled = docling_cache_enabled
+        self.docling_cache_path = Path(docling_cache_path).resolve() if docling_cache_path else None
         self.chunk_tokenizer_model = chunk_tokenizer_model
         self.chunk_max_tokens = chunk_max_tokens
         self.documents: List[Document] = []
@@ -99,7 +103,7 @@ class DataPreparationModule:
             "parser_options": self.parser_options,
         }
 
-    def load_documents(self) -> List[Document]:
+    def load_documents(self, cached_chunks: Optional[Dict[str, List[Document]]] = None) -> List[Document]:
         logger.info("Loading PDF documents from %s with Docling", self.data_path)
         if not self.data_path.exists():
             raise FileNotFoundError(f"Data path does not exist: {self.data_path}")
@@ -114,12 +118,17 @@ class DataPreparationModule:
         self.build_scope = "full"
         self.source_records = []
         self.parser_options = self._build_parser_options()
-        self._converter = create_docling_converter(**self.parser_options)
+        self._converter = None
         self._chunker = self._create_chunker()
 
         pdf_files = self._discover_pdf_files()
         for pdf_file in pdf_files:
-            self._load_pdf_file(pdf_file)
+            relative_path = pdf_file.relative_to(self.data_path).as_posix()
+            reusable_chunks = (cached_chunks or {}).get(relative_path)
+            if reusable_chunks and self._can_reuse_cached_file(pdf_file, reusable_chunks):
+                self._load_cached_pdf_file(pdf_file, reusable_chunks)
+            else:
+                self._load_pdf_file(pdf_file)
 
         logger.info(
             "Loaded %s parsed documents from %s PDF files",
@@ -167,6 +176,8 @@ class DataPreparationModule:
 
         warning_count = sum(len(record.get("parser_warnings", [])) for record in self.document_records)
         suspect_documents = sum(1 for record in self.document_records if record.get("has_parser_warnings"))
+        docling_cache_hits = sum(1 for record in self.document_records if record.get("docling_cache_hit") is True)
+        docling_cache_misses = sum(1 for record in self.document_records if record.get("docling_cache_hit") is False)
         required_metadata = {"chunk_id", "doc_id", "source", "doc_type", "content_hash"}
         chunks_missing_required_metadata = sum(
             1
@@ -186,6 +197,13 @@ class DataPreparationModule:
             "failed_documents": len(self.failed_documents),
             "parser_mode": self.parser_mode,
             "parser_options": self.parser_options,
+            "docling_cache_enabled": self.docling_cache_enabled,
+            "docling_cache_hits": docling_cache_hits,
+            "docling_cache_misses": docling_cache_misses,
+            "docling_cache_hit_rate": (
+                docling_cache_hits / (docling_cache_hits + docling_cache_misses)
+                if docling_cache_hits + docling_cache_misses else 0
+            ),
             "warning_count": warning_count,
             "suspect_documents": suspect_documents,
             "empty_pages": empty_pages,
@@ -276,11 +294,17 @@ class DataPreparationModule:
         relative_path = pdf_file.relative_to(self.data_path).as_posix()
         file_hash = file_sha256(pdf_file)
         doc_id = stable_hash(f"{relative_path}:{file_hash}", length=24)
+        if self._converter is None and not self.docling_cache_enabled:
+            self._converter = create_docling_converter(**self.parser_options)
         load_result = load_docling_document(
             pdf_file,
             self._converter,
             parser_mode=self.parser_mode,
             parser_options=self.parser_options,
+            cache_dir=self.docling_cache_path,
+            cache_enabled=self.docling_cache_enabled,
+            relative_path=relative_path,
+            file_hash=file_hash,
         )
 
         if load_result.error:
@@ -321,6 +345,9 @@ class DataPreparationModule:
             "parser_version": load_result.parser_version,
             "parser_mode": load_result.parser_mode,
             "parser_options": load_result.parser_options,
+            "docling_cache_hit": load_result.cache_hit,
+            "docling_cache_key": load_result.cache_key,
+            "docling_cache_path": load_result.cache_path,
             "parser_warnings": load_result.warnings,
             "warning_count": len(load_result.warnings),
             "has_parser_warnings": bool(load_result.warnings),
@@ -337,6 +364,42 @@ class DataPreparationModule:
 
         # Drop the heavy Docling document reference as soon as its chunks exist.
         load_result.document = None
+
+    def _can_reuse_cached_file(self, pdf_file: Path, cached_chunks: List[Document]) -> bool:
+        if not cached_chunks:
+            return False
+        cached_hash = cached_chunks[0].metadata.get("file_hash")
+        if not cached_hash:
+            return False
+        return cached_hash == file_sha256(pdf_file)
+
+    def _load_cached_pdf_file(self, pdf_file: Path, cached_chunks: List[Document]) -> None:
+        relative_path = pdf_file.relative_to(self.data_path).as_posix()
+        logger.info("Reusing cached chunks for unchanged PDF: %s", relative_path)
+
+        record = self._record_from_chunk_metadata(cached_chunks[0].metadata)
+        record["chunk_cache_hit"] = True
+        record["docling_cache_hit"] = None
+        self.document_records.append(record)
+
+        copied_chunks = []
+        for chunk in cached_chunks:
+            copied = Document(
+                page_content=chunk.page_content,
+                metadata=dict(chunk.metadata),
+            )
+            copied_chunks.append(copied)
+            self.chunks.append(copied)
+            chunk_id = copied.metadata.get("chunk_id")
+            if chunk_id:
+                self.parent_child_map[chunk_id] = copied.metadata.get("doc_id")
+
+        self.documents.append(
+            Document(
+                page_content="\n\n".join(chunk.page_content for chunk in copied_chunks),
+                metadata={**record, "document_role": "cached_docling_document"},
+            )
+        )
 
     def _chunk_headings(self, chunk: Any) -> List[str]:
         meta = getattr(chunk, "meta", None)
@@ -459,21 +522,27 @@ class DataPreparationModule:
             doc_id = chunk.metadata.get("doc_id")
             if not doc_id or doc_id in by_doc_id:
                 continue
-            record = dict(chunk.metadata)
-            for key in [
-                "chunk_id",
-                "parent_id",
-                "chunk_index",
-                "chunk_size",
-                "content_hash",
-                "chunk_strategy",
-                "document_role",
-                "headings",
-                "page_start",
-                "page_end",
-                "doc_item_labels",
-                "rrf_score",
-            ]:
-                record.pop(key, None)
+            record = self._record_from_chunk_metadata(chunk.metadata)
+            record["chunk_cache_hit"] = True
+            record["docling_cache_hit"] = None
             by_doc_id[doc_id] = record
         return list(by_doc_id.values())
+
+    def _record_from_chunk_metadata(self, metadata: Dict[str, Any]) -> Dict[str, Any]:
+        record = dict(metadata)
+        for key in [
+            "chunk_id",
+            "parent_id",
+            "chunk_index",
+            "chunk_size",
+            "content_hash",
+            "chunk_strategy",
+            "document_role",
+            "headings",
+            "page_start",
+            "page_end",
+            "doc_item_labels",
+            "rrf_score",
+        ]:
+            record.pop(key, None)
+        return record

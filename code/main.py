@@ -2,6 +2,7 @@ import argparse
 import logging
 import os
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
@@ -84,6 +85,8 @@ class RecipeRAGSystem:
             docling_do_table_structure=self.config.docling_do_table_structure,
             docling_batch_size=self.config.docling_batch_size,
             docling_queue_max_size=self.config.docling_queue_max_size,
+            docling_cache_enabled=self.config.docling_cache_enabled,
+            docling_cache_path=self.config.docling_cache_path,
             chunk_tokenizer_model=self.config.chunk_tokenizer_model,
             chunk_max_tokens=self.config.chunk_max_tokens,
         )
@@ -94,8 +97,14 @@ class RecipeRAGSystem:
                 collection_name=self.config.qdrant_collection_name,
                 manifest_path=self.config.index_manifest_path,
                 chunk_cache_path=self.config.chunk_cache_path,
+                embedding_provider=self.config.embedding_provider,
                 embedding_dimension=self.config.embedding_dimension,
                 embedding_device=self.config.embedding_device,
+                embedding_base_url=self.config.embedding_base_url,
+                embedding_api_key_file=self.config.embedding_api_key_file,
+                embedding_timeout_seconds=self.config.embedding_timeout_seconds,
+                embedding_max_retries=self.config.embedding_max_retries,
+                embedding_retry_backoff_seconds=self.config.embedding_retry_backoff_seconds,
                 batch_size=self.config.qdrant_batch_size,
             )
 
@@ -112,9 +121,13 @@ class RecipeRAGSystem:
         if build_index and not self.index_module:
             raise ValueError("请先初始化索引模块。")
 
+        build_start = time.perf_counter()
+        cached_chunks_by_file = {}
         if build_index:
             print("\n正在扫描 PDF 文件 hash...")
+            scan_start = time.perf_counter()
             source_signature = self.data_module.scan_sources()
+            logger.info("Source scan completed in %.2fs", time.perf_counter() - scan_start)
             expected_source_manifest = self.index_module.build_expected_source_manifest(
                 source_signature=source_signature,
                 parser_name=self.config.parser_name,
@@ -133,10 +146,14 @@ class RecipeRAGSystem:
                 self.retrieval_module = RetrievalOptimizationModule(vectorstore, chunks)
                 self._print_statistics()
                 print("知识库构建完成。")
+                logger.info("Knowledge base reused in %.2fs", time.perf_counter() - build_start)
                 return
+            cached_chunks_by_file = self.index_module.load_reusable_chunks_by_file(expected_source_manifest)
 
         print("\n正在加载 PDF 文档...")
-        self.data_module.load_documents()
+        load_start = time.perf_counter()
+        self.data_module.load_documents(cached_chunks=cached_chunks_by_file)
+        logger.info("Document loading/chunk preparation completed in %.2fs", time.perf_counter() - load_start)
 
         print("正在进行 Docling Hybrid chunk...")
         chunks = self.data_module.chunk_documents()
@@ -161,12 +178,15 @@ class RecipeRAGSystem:
         )
 
         print("正在检查 Qdrant 索引 manifest...")
-        vectorstore = self.index_module.load_index(expected_manifest)
-        if vectorstore is not None:
-            print("已复用现有 Qdrant 索引。")
+        index_start = time.perf_counter()
+        vectorstore, index_action = self.index_module.build_or_update_vector_index(chunks, expected_manifest)
+        logger.info("Index build/update completed in %.2fs", time.perf_counter() - index_start)
+        if index_action == "rebuilt":
+            print("现有索引不可增量复用，已重建 Qdrant 索引。")
+        elif index_action == "incremental_updated":
+            print("已增量更新 Qdrant 索引。")
         else:
-            print("现有索引不可复用，正在重建 Qdrant 索引...")
-            vectorstore = self.index_module.build_vector_index(chunks, expected_manifest)
+            print("Qdrant 索引内容无变化，已复用现有索引。")
 
         self.retrieval_module = RetrievalOptimizationModule(vectorstore, chunks)
         self._print_statistics()
@@ -269,6 +289,8 @@ class RecipeRAGSystem:
         print(f"   候选 PDF 文件数: {stats['total_candidate_files']}")
         print(f"   构建范围: {stats['build_scope']}")
         print(f"   Parser mode: {stats['parser_mode']}")
+        print(f"   Docling 解析缓存命中: {stats['docling_cache_hits']}")
+        print(f"   Docling 解析缓存未命中: {stats['docling_cache_misses']}")
         if stats["selected_files"]:
             print(f"   已选择文件数: {len(stats['selected_files'])}")
         print(f"   Docling 文档数: {stats['total_documents']}")
