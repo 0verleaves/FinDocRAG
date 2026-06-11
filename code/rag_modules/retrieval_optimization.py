@@ -75,6 +75,7 @@ class RetrievalOptimizationModule:
         reranked = self._rrf_rerank([vector_docs, bm25_docs])[:top_k]
         self.last_debug = {
             "mode": "basic",
+            "rerank_enabled": False,
             "expanded_queries": [query],
             "dense_candidates": vector_docs,
             "bm25_candidates": bm25_docs,
@@ -98,6 +99,7 @@ class RetrievalOptimizationModule:
 
         self.last_debug = {
             "mode": "enhanced",
+            "rerank_enabled": self.rerank_enabled,
             "expanded_queries": expansion.expanded_queries,
             "dense_candidates": self._flatten(dense_groups),
             "bm25_candidates": self._flatten(bm25_groups),

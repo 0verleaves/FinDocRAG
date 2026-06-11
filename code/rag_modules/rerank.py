@@ -57,7 +57,7 @@ class SiliconFlowReranker(BaseReranker):
             "model": self.config.model,
             "query": query,
             "documents": documents,
-            "top_n": min(top_k, len(docs)),
+            "top_n": len(docs),
             "return_documents": False,
         }
         response = self._post_json(payload)
@@ -71,22 +71,31 @@ class SiliconFlowReranker(BaseReranker):
             doc = docs[index]
             doc.metadata["rerank_rank"] = rank
             doc.metadata["rerank_score"] = item.get("relevance_score")
+            doc.metadata["rerank_combined_score"] = self._combined_score(doc, item.get("relevance_score"))
             doc.metadata["rerank_provider"] = "siliconflow"
             seen.add(index)
             ranked_docs.append(doc)
 
         for index, doc in enumerate(docs):
-            if len(ranked_docs) >= top_k:
-                break
             if index in seen:
                 continue
             doc.metadata["rerank_rank"] = len(ranked_docs) + 1
             doc.metadata["rerank_score"] = None
+            doc.metadata["rerank_combined_score"] = self._combined_score(doc, None)
             doc.metadata["rerank_provider"] = "siliconflow_unreturned"
             ranked_docs.append(doc)
 
+        ranked_docs.sort(key=lambda item: item.metadata.get("rerank_combined_score", 0.0), reverse=True)
+        for rank, doc in enumerate(ranked_docs, 1):
+            doc.metadata["rerank_rank"] = rank
+
         logger.info("SiliconFlow reranked %s candidates to top %s.", len(docs), len(ranked_docs))
-        return ranked_docs
+        return ranked_docs[:top_k]
+
+    def _combined_score(self, doc: Document, rerank_score: Optional[float]) -> float:
+        base_score = float(rerank_score) if rerank_score is not None else 0.0
+        metadata_boost = float(doc.metadata.get("metadata_boost_score") or 0.0)
+        return base_score + min(metadata_boost, 0.25)
 
     def _post_json(self, payload: dict) -> dict:
         last_error: Optional[Exception] = None

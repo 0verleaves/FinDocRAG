@@ -1,0 +1,131 @@
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+
+def write_reports(
+    results: List[Dict[str, Any]],
+    summary: Dict[str, Any],
+    config_snapshot: Dict[str, Any],
+    report_dir: Path,
+    label: str = "eval",
+) -> Tuple[Path, Path]:
+    report_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    json_path = report_dir / f"{label}_{timestamp}.json"
+    md_path = report_dir / f"{label}_{timestamp}.md"
+
+    payload = {
+        "summary": summary,
+        "config": config_snapshot,
+        "results": results,
+    }
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    md_path.write_text(_markdown_report(results, summary, config_snapshot), encoding="utf-8")
+    return json_path, md_path
+
+
+def _markdown_report(
+    results: List[Dict[str, Any]],
+    summary: Dict[str, Any],
+    config_snapshot: Dict[str, Any],
+) -> str:
+    lines = [
+        "# Financial RAG Evaluation Report",
+        "",
+        "## Summary",
+        "",
+        f"- Cases: {summary.get('case_count', 0)}",
+        f"- Retrieval mode: {config_snapshot.get('retrieval_mode')}",
+        f"- Top K: {config_snapshot.get('top_k')}",
+        f"- Rerank enabled: {config_snapshot.get('rerank_enabled')}",
+        "",
+        "| Metric | Value |",
+        "| --- | ---: |",
+    ]
+    for key in sorted(summary):
+        if key == "case_count":
+            continue
+        lines.append(f"| `{key}` | {_format_value(summary[key])} |")
+
+    lines.extend([
+        "",
+        "## Case Results",
+        "",
+        "| ID | Hit@K | Recall@K | MRR@K | NDCG@K | Claim Recall | Numeric Acc | Citation Acc | Abstention | Total ms |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for result in results:
+        metrics = result.get("metrics", {})
+        retrieval = metrics.get("retrieval", {})
+        generation = metrics.get("generation", {})
+        system = metrics.get("system", {})
+        lines.append(
+            "| {id} | {hit} | {recall} | {mrr} | {ndcg} | {claim} | {num} | {cite} | {abstain} | {total} |".format(
+                id=result.get("id"),
+                hit=_format_value(retrieval.get("hit_rate_at_k")),
+                recall=_format_value(retrieval.get("context_recall_at_k")),
+                mrr=_format_value(retrieval.get("mrr_at_k")),
+                ndcg=_format_value(retrieval.get("ndcg_at_k")),
+                claim=_format_value(generation.get("claim_recall")),
+                num=_format_value(generation.get("numeric_accuracy")),
+                cite=_format_value(generation.get("citation_attribution_accuracy")),
+                abstain=_format_value(generation.get("abstention_accuracy")),
+                total=_format_value(system.get("total_latency_ms")),
+            )
+        )
+
+    failures = _failure_lines(results)
+    if failures:
+        lines.extend(["", "## Potential Regressions", ""])
+        lines.extend(failures)
+
+    lines.extend(["", "## Retrieved Sources", ""])
+    for result in results:
+        lines.append(f"### {result.get('id')}")
+        for doc in result.get("retrieved_docs", []):
+            lines.append(
+                "- #{rank} {file}, p.{page_start}-{page_end}, chunk_id={chunk_id}, rerank={rerank}".format(
+                    rank=doc.get("rank"),
+                    file=doc.get("file_name"),
+                    page_start=doc.get("page_start") or "?",
+                    page_end=doc.get("page_end") or doc.get("page_start") or "?",
+                    chunk_id=doc.get("chunk_id"),
+                    rerank=_format_value(doc.get("rerank_score")),
+                )
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _failure_lines(results: List[Dict[str, Any]]) -> List[str]:
+    lines = []
+    for result in results:
+        metrics = result.get("metrics", {})
+        retrieval = metrics.get("retrieval", {})
+        generation = metrics.get("generation", {})
+        diagnostics = metrics.get("diagnostics", {})
+        reasons = []
+        if retrieval.get("hit_rate_at_k") == 0.0:
+            reasons.append("no expected source hit")
+        if generation.get("abstention_accuracy") == 0.0:
+            reasons.append("abstention failed")
+        if generation.get("numeric_accuracy") == 0.0:
+            reasons.append("numeric mismatch")
+        if generation.get("claim_recall") == 0.0:
+            reasons.append("claim missing")
+        missing = diagnostics.get("missing_expected_sources") or []
+        if missing:
+            reasons.append(f"missing expected sources {missing}")
+        if reasons:
+            lines.append(f"- `{result.get('id')}`: {', '.join(reasons)}")
+    return lines
+
+
+def _format_value(value: Any) -> str:
+    if value is None:
+        return "n/a"
+    if isinstance(value, float):
+        return f"{value:.4f}"
+    return str(value)
