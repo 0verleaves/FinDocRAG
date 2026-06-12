@@ -65,7 +65,7 @@ def _markdown_report(
             "| {id} | {hit} | {recall} | {mrr} | {ndcg} | {claim} | {num} | {cite} | {abstain} | {total} |".format(
                 id=result.get("id"),
                 hit=_format_value(retrieval.get("hit_rate_at_k")),
-                recall=_format_value(retrieval.get("context_recall_at_k")),
+                recall=_format_value(retrieval.get("recall_at_k")),
                 mrr=_format_value(retrieval.get("mrr_at_k")),
                 ndcg=_format_value(retrieval.get("ndcg_at_k")),
                 claim=_format_value(generation.get("claim_recall")),
@@ -81,18 +81,34 @@ def _markdown_report(
         lines.extend(["", "## Potential Regressions", ""])
         lines.extend(failures)
 
+    lines.extend(["", "## Query Rewrite", ""])
+    for result in results:
+        query_plan = result.get("query_plan") or {}
+        expanded_queries = query_plan.get("expanded_queries") or []
+        if not expanded_queries:
+            continue
+        lines.append(f"### {result.get('id')}")
+        lines.append(f"- Entities: {', '.join(query_plan.get('entities') or []) or 'n/a'}")
+        lines.append(f"- Metrics: {', '.join(query_plan.get('metrics') or []) or 'n/a'}")
+        lines.append(f"- Sections: {', '.join(query_plan.get('section_hints') or []) or 'n/a'}")
+        for index, query in enumerate(expanded_queries, 1):
+            lines.append(f"- q{index}: {query}")
+        lines.append("")
+
     lines.extend(["", "## Retrieved Sources", ""])
     for result in results:
         lines.append(f"### {result.get('id')}")
         for doc in result.get("retrieved_docs", []):
             lines.append(
-                "- #{rank} {file}, p.{page_start}-{page_end}, chunk_id={chunk_id}, rerank={rerank}".format(
+                "- #{rank} {file}, p.{page_start}-{page_end}, chunk_id={chunk_id}, rerank={rerank}, boost={boost}, via={via}".format(
                     rank=doc.get("rank"),
                     file=doc.get("file_name"),
                     page_start=doc.get("page_start") or "?",
                     page_end=doc.get("page_end") or doc.get("page_start") or "?",
                     chunk_id=doc.get("chunk_id"),
                     rerank=_format_value(doc.get("rerank_score")),
+                    boost=_format_value(doc.get("metadata_boost_score")),
+                    via=", ".join(doc.get("retrieval_sources") or []),
                 )
             )
         lines.append("")

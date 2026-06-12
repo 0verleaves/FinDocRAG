@@ -184,6 +184,7 @@ def run_eval(
             "task_type": case.get("task_type"),
             "answer": answer,
             "metrics": metrics,
+            "query_plan": debug.get("query_plan"),
             "retrieved_docs": [serialize_doc(doc, rank) for rank, doc in enumerate(context_docs[:top_k], 1)],
             "debug_counts": debug_counts(debug),
         }
@@ -242,7 +243,7 @@ def print_case_summary(result: Dict[str, Any]) -> None:
     print(
         "  Hit@K={hit} Recall@K={recall} MRR@K={mrr} ClaimRecall={claim} Abstention={abstention}".format(
             hit=format_value(retrieval.get("hit_rate_at_k")),
-            recall=format_value(retrieval.get("context_recall_at_k")),
+            recall=format_value(retrieval.get("recall_at_k")),
             mrr=format_value(retrieval.get("mrr_at_k")),
             claim=format_value(generation.get("claim_recall")),
             abstention=format_value(generation.get("abstention_accuracy")),
@@ -254,8 +255,8 @@ def print_experiment_summary(name: str, summary: Dict[str, Any]) -> None:
     print(f"\n{name} summary:")
     for key in [
         "retrieval.hit_rate_at_k",
-        "retrieval.context_precision_at_k",
-        "retrieval.context_recall_at_k",
+        "retrieval.precision_at_k",
+        "retrieval.recall_at_k",
         "retrieval.mrr_at_k",
         "retrieval.ndcg_at_k",
         "generation.claim_recall",

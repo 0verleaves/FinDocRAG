@@ -77,6 +77,7 @@ class RetrievalOptimizationModule:
             "mode": "basic",
             "rerank_enabled": False,
             "expanded_queries": [query],
+            "query_plan": {"original_query": query, "expanded_queries": [query]},
             "dense_candidates": vector_docs,
             "bm25_candidates": bm25_docs,
             "rrf_candidates": reranked,
@@ -92,7 +93,14 @@ class RetrievalOptimizationModule:
             dense_groups.append(self.vector_retriever.invoke(expanded_query))
             bm25_groups.append(self.bm25_retriever.invoke(expanded_query))
 
-        rrf_candidates = self._rrf_rerank(dense_groups + bm25_groups)
+        group_labels = [
+            f"dense:q{index + 1}"
+            for index in range(len(dense_groups))
+        ] + [
+            f"bm25:q{index + 1}"
+            for index in range(len(bm25_groups))
+        ]
+        rrf_candidates = self._rrf_rerank(dense_groups + bm25_groups, group_labels=group_labels)
         filtered_candidates = self._filter_and_boost(rrf_candidates, expansion)
         candidates = filtered_candidates[: self.retrieval_candidate_k]
         final_docs = self._rerank(query, candidates, top_k)
@@ -101,6 +109,7 @@ class RetrievalOptimizationModule:
             "mode": "enhanced",
             "rerank_enabled": self.rerank_enabled,
             "expanded_queries": expansion.expanded_queries,
+            "query_plan": expansion.query_plan.to_dict(),
             "dense_candidates": self._flatten(dense_groups),
             "bm25_candidates": self._flatten(bm25_groups),
             "rrf_candidates": rrf_candidates,
@@ -139,6 +148,10 @@ class RetrievalOptimizationModule:
         signals = RetrievalSignals(
             company_hints=expansion.company_hints,
             term_hints=expansion.term_hints,
+            metric_hints=expansion.metric_hints,
+            section_hints=expansion.section_hints,
+            doc_type_hints=expansion.doc_type_hints,
+            years=expansion.years,
         )
         kept = []
         dropped = []
@@ -156,17 +169,27 @@ class RetrievalOptimizationModule:
         logger.info("Enhanced retrieval filter: kept=%s dropped=%s", len(kept), len(dropped))
         return kept
 
-    def _rrf_rerank(self, doc_groups: List[List[Document]], k: int = 60) -> List[Document]:
+    def _rrf_rerank(
+        self,
+        doc_groups: List[List[Document]],
+        k: int = 60,
+        group_labels: Optional[List[str]] = None,
+    ) -> List[Document]:
         doc_scores: Dict[str, float] = {}
         doc_objects: Dict[str, Document] = {}
 
         for group_index, docs in enumerate(doc_groups):
+            group_label = (
+                group_labels[group_index]
+                if group_labels and group_index < len(group_labels)
+                else f"group{group_index}"
+            )
             for rank, doc in enumerate(docs):
                 doc_key = self._document_key(doc)
                 doc_objects[doc_key] = doc
                 doc_scores[doc_key] = doc_scores.get(doc_key, 0.0) + 1.0 / (k + rank + 1)
                 doc.metadata.setdefault("retrieval_sources", [])
-                doc.metadata["retrieval_sources"].append(f"group{group_index}:rank{rank + 1}")
+                doc.metadata["retrieval_sources"].append(f"{group_label}:rank{rank + 1}")
 
         reranked_docs = []
         for doc_key, final_score in sorted(doc_scores.items(), key=lambda item: item[1], reverse=True):

@@ -50,8 +50,8 @@ def retrieval_metrics(case: Dict[str, Any], docs: List[Document], top_k: int = 5
     if not expected_sources:
         return {
             "hit_rate_at_k": None,
-            "context_precision_at_k": None,
-            "context_recall_at_k": None,
+            "precision_at_k": None,
+            "recall_at_k": None,
             "f1_at_k": None,
             "mrr_at_k": None,
             "ndcg_at_k": None,
@@ -76,8 +76,8 @@ def retrieval_metrics(case: Dict[str, Any], docs: List[Document], top_k: int = 5
 
     return {
         "hit_rate_at_k": 1.0 if relevant_doc_count else 0.0,
-        "context_precision_at_k": precision,
-        "context_recall_at_k": recall,
+        "precision_at_k": precision,
+        "recall_at_k": recall,
         "f1_at_k": f1,
         "mrr_at_k": mrr,
         "ndcg_at_k": ndcg,
@@ -176,14 +176,15 @@ def system_metrics(
         "embedding_api_calls": max(len(expanded_queries), 1) if debug else 0,
         "rerank_api_calls": 1 if rerank_enabled and rerank_candidates else 0,
         "llm_api_calls": 1 if answer is not None else 0,
+        "rewrite_query_count": len(expanded_queries) if expanded_queries else 0,
     }
 
 
 def aggregate_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     metric_paths = [
         ("retrieval", "hit_rate_at_k"),
-        ("retrieval", "context_precision_at_k"),
-        ("retrieval", "context_recall_at_k"),
+        ("retrieval", "precision_at_k"),
+        ("retrieval", "recall_at_k"),
         ("retrieval", "f1_at_k"),
         ("retrieval", "mrr_at_k"),
         ("retrieval", "ndcg_at_k"),
@@ -199,6 +200,7 @@ def aggregate_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         ("system", "embedding_api_calls"),
         ("system", "rerank_api_calls"),
         ("system", "llm_api_calls"),
+        ("system", "rewrite_query_count"),
     ]
     summary: Dict[str, Any] = {"case_count": len(results)}
     for section, metric_name in metric_paths:
@@ -245,6 +247,9 @@ def serialize_doc(doc: Document, rank: int) -> Dict[str, Any]:
         "rrf_score": metadata.get("rrf_score"),
         "combined_score": metadata.get("combined_score"),
         "rerank_score": metadata.get("rerank_score"),
+        "rerank_combined_score": metadata.get("rerank_combined_score"),
+        "metadata_boost_score": metadata.get("metadata_boost_score"),
+        "retrieval_sources": metadata.get("retrieval_sources"),
         "filter_reason": metadata.get("filter_reason"),
         "headings": metadata.get("headings"),
         "snippet": " ".join(doc.page_content.split())[:320],

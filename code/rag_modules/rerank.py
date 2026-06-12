@@ -95,7 +95,7 @@ class SiliconFlowReranker(BaseReranker):
     def _combined_score(self, doc: Document, rerank_score: Optional[float]) -> float:
         base_score = float(rerank_score) if rerank_score is not None else 0.0
         metadata_boost = float(doc.metadata.get("metadata_boost_score") or 0.0)
-        return base_score + min(metadata_boost, 0.25)
+        return base_score + min(metadata_boost, 0.18) * 0.1
 
     def _post_json(self, payload: dict) -> dict:
         last_error: Optional[Exception] = None

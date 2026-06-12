@@ -21,6 +21,10 @@ NOISE_PATTERNS = [
 class RetrievalSignals:
     company_hints: List[str]
     term_hints: List[str]
+    metric_hints: List[str]
+    section_hints: List[str]
+    doc_type_hints: List[str]
+    years: List[str]
 
 
 def classify_noise_chunk(doc: Document, min_chars: int = 80) -> Tuple[bool, str]:
@@ -38,28 +42,36 @@ def classify_noise_chunk(doc: Document, min_chars: int = 80) -> Tuple[bool, str]
 def metadata_boost_score(doc: Document, signals: RetrievalSignals) -> float:
     metadata = doc.metadata
     text = _combined_text(doc)
+    heading_text = _heading_text(metadata)
     score = 0.0
 
     for company in signals.company_hints:
         if company in str(metadata.get("file_name", "")):
-            score += 0.08
+            score += 0.10
         if company in text:
-            score += 0.04
-
-    for term in signals.term_hints:
-        if term in text:
-            score += 0.02
-
-    headings = metadata.get("headings") or []
-    if isinstance(headings, list):
-        heading_text = " ".join(str(item) for item in headings)
-    else:
-        heading_text = str(headings)
-    for term in signals.term_hints:
-        if term in heading_text:
             score += 0.03
 
-    return min(score, 0.25)
+    for term in signals.metric_hints:
+        if term in text:
+            score += 0.012
+        if term in heading_text:
+            score += 0.025
+
+    for section in signals.section_hints:
+        if section in heading_text:
+            score += 0.04
+        elif section in text:
+            score += 0.015
+
+    for doc_type in signals.doc_type_hints:
+        if doc_type == str(metadata.get("doc_type", "")):
+            score += 0.015
+
+    for year in signals.years:
+        if year in text:
+            score += 0.008
+
+    return min(score, 0.18)
 
 
 def attach_debug_metadata(
@@ -78,10 +90,17 @@ def _combined_text(doc: Document) -> str:
     parts = [
         str(metadata.get("file_name", "")),
         str(metadata.get("doc_type", "")),
-        " ".join(str(item) for item in metadata.get("headings", []) or []),
+        _heading_text(metadata),
         doc.page_content,
     ]
     return "\n".join(parts)
+
+
+def _heading_text(metadata: Dict) -> str:
+    headings = metadata.get("headings") or []
+    if isinstance(headings, list):
+        return " ".join(str(item) for item in headings)
+    return str(headings)
 
 
 def _report_watermark_ratio(text: str) -> float:
