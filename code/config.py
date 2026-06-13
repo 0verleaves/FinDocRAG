@@ -31,9 +31,15 @@ class RAGConfig:
     docling_queue_max_size: int = 8
     docling_cache_enabled: bool = True
     docling_cache_path: str = str(CODE_ROOT / "docling_cache")
-    chunk_strategy: str = "docling_hybrid_v1"
+    chunk_strategy: str = "docling_hybrid_quality_v2"
     chunk_tokenizer_model: str = "BAAI/bge-m3"
     chunk_max_tokens: int = 1024
+    chunk_quality_enabled: bool = True
+    chunk_tiny_chars: int = 40
+    chunk_short_chars: int = 100
+    chunk_long_chars: int = 2500
+    chunk_split_target_chars: int = 1000
+    chunk_split_overlap_chars: int = 150
     embedding_provider: str = "siliconflow"
     embedding_model: str = "BAAI/bge-m3"
     embedding_dimension: int = 1024
@@ -46,7 +52,6 @@ class RAGConfig:
     llm_model: str = "kimi-k2.5"
 
     # 检索配置
-    top_k: int = 3
     answer_top_k: int = 5
     retrieval_dense_k: int = 8
     retrieval_bm25_k: int = 8
@@ -74,10 +79,11 @@ class RAGConfig:
     context_dedup_enabled: bool = True
     context_near_dedup_enabled: bool = True
     context_near_duplicate_threshold: float = 0.85
+    context_noise_filter_enabled: bool = True
     context_adjacent_merge_enabled: bool = True
     context_adjacent_merge_max_docs: int = 2
     context_compression_enabled: bool = True
-    context_top_n: int = 5
+    context_top_n: int = 4
     context_per_chunk_max_chars: int = 1200
     context_min_chunk_chars_for_compression: int = 600
     context_sentence_top_n: int = 6
@@ -112,6 +118,12 @@ class RAGConfig:
             'chunk_strategy': self.chunk_strategy,
             'chunk_tokenizer_model': self.chunk_tokenizer_model,
             'chunk_max_tokens': self.chunk_max_tokens,
+            'chunk_quality_enabled': self.chunk_quality_enabled,
+            'chunk_tiny_chars': self.chunk_tiny_chars,
+            'chunk_short_chars': self.chunk_short_chars,
+            'chunk_long_chars': self.chunk_long_chars,
+            'chunk_split_target_chars': self.chunk_split_target_chars,
+            'chunk_split_overlap_chars': self.chunk_split_overlap_chars,
             'embedding_provider': self.embedding_provider,
             'embedding_model': self.embedding_model,
             'embedding_dimension': self.embedding_dimension,
@@ -122,7 +134,6 @@ class RAGConfig:
             'embedding_max_retries': self.embedding_max_retries,
             'embedding_retry_backoff_seconds': self.embedding_retry_backoff_seconds,
             'llm_model': self.llm_model,
-            'top_k': self.top_k,
             'answer_top_k': self.answer_top_k,
             'retrieval_dense_k': self.retrieval_dense_k,
             'retrieval_bm25_k': self.retrieval_bm25_k,
@@ -148,6 +159,7 @@ class RAGConfig:
             'context_dedup_enabled': self.context_dedup_enabled,
             'context_near_dedup_enabled': self.context_near_dedup_enabled,
             'context_near_duplicate_threshold': self.context_near_duplicate_threshold,
+            'context_noise_filter_enabled': self.context_noise_filter_enabled,
             'context_adjacent_merge_enabled': self.context_adjacent_merge_enabled,
             'context_adjacent_merge_max_docs': self.context_adjacent_merge_max_docs,
             'context_compression_enabled': self.context_compression_enabled,

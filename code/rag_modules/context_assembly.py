@@ -20,6 +20,7 @@ class ContextAssemblyConfig:
     dedup_enabled: bool = True
     near_dedup_enabled: bool = True
     near_duplicate_threshold: float = 0.85
+    noise_filter_enabled: bool = True
     adjacent_merge_enabled: bool = True
     adjacent_merge_max_docs: int = 2
     compression_enabled: bool = True
@@ -57,6 +58,7 @@ class ContextAssemblyModule:
                     sum(len(doc.page_content or "") for doc in selected),
                     exact_dropped=0,
                     near_dropped=0,
+                    noise_dropped=0,
                     merged_count=0,
                     compressed_count=0,
                     truncated=False,
@@ -66,7 +68,8 @@ class ContextAssemblyModule:
         query_signals = self._query_signals(query)
         deduped, exact_dropped = self._exact_dedupe(docs)
         near_deduped, near_dropped = self._near_dedupe(deduped)
-        merged, merged_count = self._merge_adjacent(near_deduped)
+        filtered, noise_dropped = self._filter_noise(near_deduped, query_signals)
+        merged, merged_count = self._merge_adjacent(filtered)
         ranked = self._stable_rank(merged)
         selected = ranked[: self.config.top_n]
         compressed, compressed_count = self._compress_docs(query_signals, selected)
@@ -82,6 +85,7 @@ class ContextAssemblyModule:
                 final_chars,
                 exact_dropped=exact_dropped,
                 near_dropped=near_dropped,
+                noise_dropped=noise_dropped,
                 merged_count=merged_count,
                 compressed_count=compressed_count,
                 truncated=truncated,
@@ -117,6 +121,55 @@ class ContextAssemblyModule:
             kept.append(doc)
             fingerprints.append(fingerprint)
         return kept, dropped
+
+    def _filter_noise(self, docs: List[Document], signals: Sequence[str]) -> Tuple[List[Document], int]:
+        if not self.config.noise_filter_enabled or len(docs) <= self.config.top_n:
+            return docs, 0
+
+        kept = []
+        dropped = 0
+        max_drops = max(0, len(docs) - self.config.top_n)
+        for doc in docs:
+            if dropped < max_drops and self._is_context_noise(doc, signals):
+                dropped += 1
+                continue
+            kept.append(doc)
+        return kept, dropped
+
+    def _is_context_noise(self, doc: Document, signals: Sequence[str]) -> bool:
+        content = doc.page_content or ""
+        normalized = _normalize(content)
+        signal_score = self._unit_score(content[:3000], signals)
+        has_financial_evidence = bool(
+            re.search(r"(?:19|20)\d{2}|[-+]?\d[\d,，]*(?:\.\d+)?\s*(?:%|％|亿元|万元|元|GWh|百分点)", content)
+        )
+
+        hard_noise_markers = [
+            "免责声明",
+            "重要声明",
+            "法律声明",
+            "分析师声明",
+            "评级说明",
+            "风险提示及免责条款",
+            "本报告仅供",
+            "联系人",
+            "电子邮件",
+            "联系电话",
+        ]
+        if any(marker in content for marker in hard_noise_markers) and signal_score < 2.0:
+            return True
+
+        watermark_count = normalized.count("report＠wind.com.cn") + normalized.count("report@wind.com.cn")
+        if watermark_count >= 3 and signal_score < 2.0:
+            return True
+
+        dot_leader_count = len(re.findall(r"\.{8,}|…{4,}", content))
+        if dot_leader_count >= 5 and signal_score < 2.0:
+            return True
+
+        if not has_financial_evidence and signal_score <= 0 and len(content) > 500:
+            return True
+        return False
 
     def _merge_adjacent(self, docs: List[Document]) -> Tuple[List[Document], int]:
         if not self.config.adjacent_merge_enabled or self.config.adjacent_merge_max_docs <= 1:
@@ -367,6 +420,7 @@ class ContextAssemblyModule:
         *,
         exact_dropped: int,
         near_dropped: int,
+        noise_dropped: int,
         merged_count: int,
         compressed_count: int,
         truncated: bool,
@@ -380,6 +434,7 @@ class ContextAssemblyModule:
             "char_reduction_ratio": round(1 - final_chars / original_chars, 4) if original_chars else 0.0,
             "exact_dedup_dropped": exact_dropped,
             "near_dedup_dropped": near_dropped,
+            "noise_filter_dropped": noise_dropped,
             "adjacent_merged": merged_count,
             "compressed_docs": compressed_count,
             "truncated": truncated,

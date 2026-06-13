@@ -18,6 +18,7 @@ from rag_modules import (
     IndexConstructionModule,
     RetrievalOptimizationModule,
 )
+from rag_modules.chunk_quality import ChunkQualityConfig
 from rag_modules.context_assembly import ContextAssemblyConfig
 from rag_modules.rerank import RerankConfig
 
@@ -97,6 +98,7 @@ class RecipeRAGSystem:
             docling_cache_path=self.config.docling_cache_path,
             chunk_tokenizer_model=self.config.chunk_tokenizer_model,
             chunk_max_tokens=self.config.chunk_max_tokens,
+            chunk_quality_config=self._create_chunk_quality_config(),
         )
         if include_index:
             self.index_module = IndexConstructionModule(
@@ -146,6 +148,7 @@ class RecipeRAGSystem:
                 chunk_strategy=self.config.chunk_strategy,
                 chunk_tokenizer_model=self.config.chunk_tokenizer_model,
                 chunk_max_tokens=self.config.chunk_max_tokens,
+                chunk_quality_config=self._chunk_quality_manifest_config(),
             )
             print("正在快速检查 Qdrant 索引 manifest...")
             vectorstore = self.index_module.load_reusable_index(expected_source_manifest)
@@ -182,6 +185,7 @@ class RecipeRAGSystem:
             chunk_strategy=self.config.chunk_strategy,
             chunk_tokenizer_model=self.config.chunk_tokenizer_model,
             chunk_max_tokens=self.config.chunk_max_tokens,
+            chunk_quality_config=self._chunk_quality_manifest_config(),
             build_scope=self.data_module.build_scope,
             selected_files=self.data_module.selected_files,
             total_candidate_files=self.data_module.total_candidate_files,
@@ -315,6 +319,15 @@ class RecipeRAGSystem:
         print(f"   平均 chunk 字符数: {stats['avg_chunk_size']:.1f}")
         print(f"   过短 chunk 数: {stats['short_chunks']}")
         print(f"   过长 chunk 数: {stats['long_chunks']}")
+        print(f"   Chunk size buckets: {stats['chunk_size_buckets']}")
+        print(f"   Chunk quality counts: {stats['chunk_quality_counts']}")
+        print(f"   质量治理前 chunk 数: {stats['chunk_quality_raw_chunk_count']}")
+        print(f"   质量治理后 chunk 数: {stats['chunk_quality_final_chunk_count']}")
+        print(f"   噪声 chunk 丢弃数: {stats['chunk_quality_boilerplate_dropped']}")
+        print(f"   短 chunk 合并数: {stats['chunk_quality_short_chunks_merged']}")
+        print(f"   标题 chunk 并入 headings 数: {stats['chunk_quality_title_chunks_merged']}")
+        print(f"   长 chunk 二次切分数: {stats['chunk_quality_long_chunks_split']}")
+        print(f"   二次切分子 chunk 数: {stats['chunk_quality_split_child_chunks']}")
         print(f"   可抽取字符数: {stats['total_characters']}")
         print(f"   文档类型分布: {stats['doc_types']}")
         print(f"   每类文档 chunk 数: {stats['chunks_by_doc_type']}")
@@ -345,12 +358,33 @@ class RecipeRAGSystem:
             ),
         )
 
+    def _create_chunk_quality_config(self) -> ChunkQualityConfig:
+        return ChunkQualityConfig(
+            enabled=self.config.chunk_quality_enabled,
+            tiny_chars=self.config.chunk_tiny_chars,
+            short_chars=self.config.chunk_short_chars,
+            long_chars=self.config.chunk_long_chars,
+            split_target_chars=self.config.chunk_split_target_chars,
+            split_overlap_chars=self.config.chunk_split_overlap_chars,
+        )
+
+    def _chunk_quality_manifest_config(self) -> dict:
+        return {
+            "enabled": self.config.chunk_quality_enabled,
+            "tiny_chars": self.config.chunk_tiny_chars,
+            "short_chars": self.config.chunk_short_chars,
+            "long_chars": self.config.chunk_long_chars,
+            "split_target_chars": self.config.chunk_split_target_chars,
+            "split_overlap_chars": self.config.chunk_split_overlap_chars,
+        }
+
     def _create_context_assembly_config(self) -> ContextAssemblyConfig:
         return ContextAssemblyConfig(
             enabled=self.config.context_assembly_enabled,
             dedup_enabled=self.config.context_dedup_enabled,
             near_dedup_enabled=self.config.context_near_dedup_enabled,
             near_duplicate_threshold=self.config.context_near_duplicate_threshold,
+            noise_filter_enabled=self.config.context_noise_filter_enabled,
             adjacent_merge_enabled=self.config.context_adjacent_merge_enabled,
             adjacent_merge_max_docs=self.config.context_adjacent_merge_max_docs,
             compression_enabled=self.config.context_compression_enabled,
@@ -374,6 +408,7 @@ class RecipeRAGSystem:
         print(f"字符压缩比例: {debug.get('char_reduction_ratio')}")
         print(f"精确去重丢弃: {debug.get('exact_dedup_dropped')}")
         print(f"近似去重丢弃: {debug.get('near_dedup_dropped')}")
+        print(f"噪声过滤丢弃: {debug.get('noise_filter_dropped')}")
         print(f"相邻合并数量: {debug.get('adjacent_merged')}")
         print(f"压缩片段数: {debug.get('compressed_docs')}")
         print(f"是否截断: {debug.get('truncated')}")

@@ -155,8 +155,8 @@ def _failure_lines(results: List[Dict[str, Any]]) -> List[str]:
 
 def _context_assembly_lines(results: List[Dict[str, Any]]) -> List[str]:
     lines = [
-        "| ID | Docs Before | Docs After | Chars Before | Chars After | Reduction | Exact Drop | Near Drop | Merged | Compressed | Truncated |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| ID | Docs Before | Docs After | Chars Before | Chars After | Reduction | Exact Drop | Near Drop | Noise Drop | Merged | Compressed | Truncated |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     has_context_assembly = False
     for result in results:
@@ -165,7 +165,7 @@ def _context_assembly_lines(results: List[Dict[str, Any]]) -> List[str]:
             continue
         has_context_assembly = True
         lines.append(
-            "| {id} | {before_docs} | {after_docs} | {before_chars} | {after_chars} | {reduction} | {exact} | {near} | {merged} | {compressed} | {truncated} |".format(
+            "| {id} | {before_docs} | {after_docs} | {before_chars} | {after_chars} | {reduction} | {exact} | {near} | {noise} | {merged} | {compressed} | {truncated} |".format(
                 id=result.get("id"),
                 before_docs=_format_value(debug.get("original_doc_count")),
                 after_docs=_format_value(debug.get("final_doc_count")),
@@ -174,6 +174,7 @@ def _context_assembly_lines(results: List[Dict[str, Any]]) -> List[str]:
                 reduction=_format_value(debug.get("char_reduction_ratio")),
                 exact=_format_value(debug.get("exact_dedup_dropped")),
                 near=_format_value(debug.get("near_dedup_dropped")),
+                noise=_format_value(debug.get("noise_filter_dropped")),
                 merged=_format_value(debug.get("adjacent_merged")),
                 compressed=_format_value(debug.get("compressed_docs")),
                 truncated=_format_value(debug.get("truncated")),

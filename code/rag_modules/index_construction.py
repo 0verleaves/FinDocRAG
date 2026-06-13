@@ -87,6 +87,7 @@ class IndexConstructionModule:
         chunk_strategy: str,
         chunk_tokenizer_model: str,
         chunk_max_tokens: int,
+        chunk_quality_config: Optional[Dict[str, Any]] = None,
         build_scope: str = "full",
         selected_files: Optional[List[str]] = None,
         total_candidate_files: Optional[int] = None,
@@ -102,6 +103,7 @@ class IndexConstructionModule:
             "chunk_strategy": chunk_strategy,
             "chunk_tokenizer_model": chunk_tokenizer_model,
             "chunk_max_tokens": chunk_max_tokens,
+            "chunk_quality_config": chunk_quality_config or {},
             "embedding_provider": self.embedding_provider,
             "embedding_base_url": self._manifest_embedding_base_url(),
             "embedding_model": self.model_name,
@@ -132,6 +134,7 @@ class IndexConstructionModule:
         chunk_strategy: str,
         chunk_tokenizer_model: str,
         chunk_max_tokens: int,
+        chunk_quality_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         return {
             "parser_name": parser_name,
@@ -140,6 +143,7 @@ class IndexConstructionModule:
             "chunk_strategy": chunk_strategy,
             "chunk_tokenizer_model": chunk_tokenizer_model,
             "chunk_max_tokens": chunk_max_tokens,
+            "chunk_quality_config": chunk_quality_config or {},
             "embedding_provider": self.embedding_provider,
             "embedding_base_url": self._manifest_embedding_base_url(),
             "embedding_model": self.model_name,
@@ -224,6 +228,7 @@ class IndexConstructionModule:
             "chunk_strategy",
             "chunk_tokenizer_model",
             "chunk_max_tokens",
+            "chunk_quality_config",
         ]
         for key in chunk_keys:
             if current_manifest.get(key) != expected_source_manifest.get(key):
@@ -530,6 +535,7 @@ class IndexConstructionModule:
             "chunk_strategy",
             "chunk_tokenizer_model",
             "chunk_max_tokens",
+            "chunk_quality_config",
             "embedding_provider",
             "embedding_base_url",
             "embedding_model",

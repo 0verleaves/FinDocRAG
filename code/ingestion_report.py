@@ -3,6 +3,7 @@ from pathlib import Path
 
 from config import DEFAULT_CONFIG
 from rag_modules import DataPreparationModule
+from rag_modules.chunk_quality import ChunkQualityConfig
 
 
 def main():
@@ -37,6 +38,14 @@ def main():
         docling_cache_path=DEFAULT_CONFIG.docling_cache_path,
         chunk_tokenizer_model=DEFAULT_CONFIG.chunk_tokenizer_model,
         chunk_max_tokens=DEFAULT_CONFIG.chunk_max_tokens,
+        chunk_quality_config=ChunkQualityConfig(
+            enabled=DEFAULT_CONFIG.chunk_quality_enabled,
+            tiny_chars=DEFAULT_CONFIG.chunk_tiny_chars,
+            short_chars=DEFAULT_CONFIG.chunk_short_chars,
+            long_chars=DEFAULT_CONFIG.chunk_long_chars,
+            split_target_chars=DEFAULT_CONFIG.chunk_split_target_chars,
+            split_overlap_chars=DEFAULT_CONFIG.chunk_split_overlap_chars,
+        ),
     )
     data_module.load_documents()
     data_module.chunk_documents()
@@ -58,6 +67,15 @@ def main():
     print(f"Average chunk size: {stats['avg_chunk_size']:.1f}")
     print(f"Short chunks (<100 chars): {stats['short_chunks']}")
     print(f"Long chunks (>2500 chars): {stats['long_chunks']}")
+    print(f"Chunk size buckets: {stats['chunk_size_buckets']}")
+    print(f"Chunk quality counts: {stats['chunk_quality_counts']}")
+    print(f"Raw chunks before quality pass: {stats['chunk_quality_raw_chunk_count']}")
+    print(f"Final chunks after quality pass: {stats['chunk_quality_final_chunk_count']}")
+    print(f"Boilerplate chunks dropped: {stats['chunk_quality_boilerplate_dropped']}")
+    print(f"Short chunks merged: {stats['chunk_quality_short_chunks_merged']}")
+    print(f"Title chunks merged into headings: {stats['chunk_quality_title_chunks_merged']}")
+    print(f"Long chunks split: {stats['chunk_quality_long_chunks_split']}")
+    print(f"Split child chunks created: {stats['chunk_quality_split_child_chunks']}")
     print(f"Chunks missing required metadata: {stats['chunks_missing_required_metadata']}")
     print(f"Document types: {stats['doc_types']}")
     print(f"Chunks by document type: {stats['chunks_by_doc_type']}")

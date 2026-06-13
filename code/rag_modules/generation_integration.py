@@ -172,6 +172,7 @@ class GenerationIntegrationModule:
                     dedup_enabled=config.dedup_enabled,
                     near_dedup_enabled=config.near_dedup_enabled,
                     near_duplicate_threshold=config.near_duplicate_threshold,
+                    noise_filter_enabled=config.noise_filter_enabled,
                     adjacent_merge_enabled=config.adjacent_merge_enabled,
                     adjacent_merge_max_docs=config.adjacent_merge_max_docs,
                     compression_enabled=config.compression_enabled,

@@ -8,6 +8,7 @@ from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTok
 from langchain_core.documents import Document
 from transformers import AutoTokenizer
 
+from .chunk_quality import ChunkQualityConfig, ChunkQualityProcessor, ChunkQualityStats
 from .ingestion import (
     build_parser_options,
     classify_document,
@@ -27,7 +28,7 @@ class DataPreparationModule:
     """Load PDFs with Docling and create retrieval chunks."""
 
     SUPPORTED_EXTENSIONS = {".pdf"}
-    CHUNK_STRATEGY = "docling_hybrid_v1"
+    CHUNK_STRATEGY = "docling_hybrid_quality_v2"
 
     def __init__(
         self,
@@ -43,6 +44,7 @@ class DataPreparationModule:
         docling_cache_path: Optional[str] = None,
         chunk_tokenizer_model: str = "BAAI/bge-m3",
         chunk_max_tokens: int = 1024,
+        chunk_quality_config: Optional[ChunkQualityConfig] = None,
     ):
         self.data_path = Path(data_path).resolve()
         self.limit = limit
@@ -56,6 +58,8 @@ class DataPreparationModule:
         self.docling_cache_path = Path(docling_cache_path).resolve() if docling_cache_path else None
         self.chunk_tokenizer_model = chunk_tokenizer_model
         self.chunk_max_tokens = chunk_max_tokens
+        self.chunk_quality_config = chunk_quality_config or ChunkQualityConfig()
+        self.chunk_quality_stats = ChunkQualityStats()
         self.documents: List[Document] = []
         self.chunks: List[Document] = []
         self.parent_child_map: Dict[str, str] = {}
@@ -120,6 +124,7 @@ class DataPreparationModule:
         self.parser_options = self._build_parser_options()
         self._converter = None
         self._chunker = self._create_chunker()
+        self.chunk_quality_stats = ChunkQualityStats()
 
         pdf_files = self._discover_pdf_files()
         for pdf_file in pdf_files:
@@ -147,6 +152,7 @@ class DataPreparationModule:
     def load_cached_chunks(self, chunks: List[Document], source_signature: Dict[str, Any]) -> None:
         self.documents = []
         self.chunks = chunks
+        self.chunk_quality_stats = ChunkQualityStats()
         self.parent_child_map = {
             chunk.metadata.get("chunk_id"): chunk.metadata.get("doc_id")
             for chunk in chunks
@@ -163,6 +169,7 @@ class DataPreparationModule:
         total_characters = sum(record.get("char_count", 0) for record in self.document_records)
         empty_pages = sum(record.get("empty_pages", 0) for record in self.document_records)
         chunk_sizes = [chunk.metadata.get("chunk_size", len(chunk.page_content)) for chunk in self.chunks]
+        quality_stats = self._chunk_quality_statistics()
 
         doc_types: Dict[str, int] = {}
         chunks_by_doc_type: Dict[str, int] = {}
@@ -212,6 +219,17 @@ class DataPreparationModule:
             "avg_chunk_size": sum(chunk_sizes) / len(chunk_sizes) if chunk_sizes else 0,
             "short_chunks": sum(1 for size in chunk_sizes if size < 100),
             "long_chunks": sum(1 for size in chunk_sizes if size > 2500),
+            "chunk_size_buckets": quality_stats.get("size_buckets", {}),
+            "chunk_quality_counts": quality_stats.get("quality_counts", {}),
+            "chunk_quality_raw_chunk_count": quality_stats.get("raw_chunk_count", 0),
+            "chunk_quality_final_chunk_count": quality_stats.get("final_chunk_count", 0),
+            "chunk_quality_boilerplate_dropped": quality_stats.get("boilerplate_dropped", 0),
+            "chunk_quality_short_chunks_merged": quality_stats.get("short_chunks_merged", 0),
+            "chunk_quality_title_chunks_merged": quality_stats.get("title_chunks_merged", 0),
+            "chunk_quality_long_chunks_split": quality_stats.get("long_chunks_split", 0),
+            "chunk_quality_split_child_chunks": quality_stats.get("split_child_chunks", 0),
+            "shortest_chunk_examples": quality_stats.get("shortest_examples", []),
+            "longest_chunk_examples": quality_stats.get("longest_examples", []),
             "chunks_missing_required_metadata": chunks_missing_required_metadata,
             "doc_types": doc_types,
             "chunks_by_doc_type": chunks_by_doc_type,
@@ -439,6 +457,7 @@ class DataPreparationModule:
 
         doc_id = record["doc_id"]
         doc_chunk_index = 0
+        raw_chunks: List[Document] = []
         for raw_chunk in self._chunker.chunk(dl_doc):
             text = clean_text(getattr(raw_chunk, "text", "") or "")
             if not text:
@@ -461,9 +480,19 @@ class DataPreparationModule:
                 "page_end": page_end,
                 "doc_item_labels": self._chunk_item_labels(raw_chunk),
             }
-            self.chunks.append(Document(page_content=text, metadata=metadata))
-            self.parent_child_map[chunk_id] = doc_id
+            raw_chunks.append(Document(page_content=text, metadata=metadata))
             doc_chunk_index += 1
+
+        processor = ChunkQualityProcessor(self.chunk_quality_config)
+        processed_chunks, quality_stats = processor.process(raw_chunks)
+        self._merge_chunk_quality_stats(quality_stats)
+        for final_index, chunk in enumerate(processed_chunks):
+            chunk.metadata["chunk_index"] = final_index
+            chunk.metadata["chunk_strategy"] = self.CHUNK_STRATEGY
+            self.chunks.append(chunk)
+            chunk_id = chunk.metadata.get("chunk_id")
+            if chunk_id:
+                self.parent_child_map[chunk_id] = doc_id
 
     def _matches_file_filter(self, path: Path) -> bool:
         if not self.file_filter:
@@ -542,7 +571,67 @@ class DataPreparationModule:
             "page_start",
             "page_end",
             "doc_item_labels",
+            "chunk_size_bucket",
+            "chunk_quality",
+            "chunk_quality_reason",
+            "has_financial_evidence",
+            "is_table_like",
+            "is_boilerplate",
+            "merged_from_chunk_ids",
+            "merged_title_chunks",
+            "original_chunk_count",
+            "parent_chunk_id",
+            "is_split_from_long_chunk",
+            "sub_chunk_index",
+            "original_chunk_size",
+            "table_header",
             "rrf_score",
         ]:
             record.pop(key, None)
         return record
+
+    def _merge_chunk_quality_stats(self, stats: ChunkQualityStats) -> None:
+        self.chunk_quality_stats.raw_chunk_count += stats.raw_chunk_count
+        self.chunk_quality_stats.final_chunk_count += stats.final_chunk_count
+        self.chunk_quality_stats.boilerplate_dropped += stats.boilerplate_dropped
+        self.chunk_quality_stats.short_chunks_merged += stats.short_chunks_merged
+        self.chunk_quality_stats.title_chunks_merged += stats.title_chunks_merged
+        self.chunk_quality_stats.long_chunks_split += stats.long_chunks_split
+        self.chunk_quality_stats.split_child_chunks += stats.split_child_chunks
+
+    def _chunk_quality_statistics(self) -> Dict[str, Any]:
+        stats = self.chunk_quality_stats.to_dict()
+        buckets: Dict[str, int] = {}
+        qualities: Dict[str, int] = {}
+        for chunk in self.chunks:
+            bucket = chunk.metadata.get("chunk_size_bucket", "unknown")
+            quality = chunk.metadata.get("chunk_quality", "unknown")
+            buckets[bucket] = buckets.get(bucket, 0) + 1
+            qualities[quality] = qualities.get(quality, 0) + 1
+        stats["size_buckets"] = buckets
+        stats["quality_counts"] = qualities
+        sorted_chunks = sorted(
+            self.chunks,
+            key=lambda item: item.metadata.get("chunk_size", len(item.page_content)),
+        )
+        stats["shortest_examples"] = [self._chunk_example(chunk) for chunk in sorted_chunks[:20]]
+        stats["longest_examples"] = [self._chunk_example(chunk) for chunk in reversed(sorted_chunks[-20:])]
+        if not stats["raw_chunk_count"]:
+            stats["raw_chunk_count"] = len(self.chunks)
+        if not stats["final_chunk_count"]:
+            stats["final_chunk_count"] = len(self.chunks)
+        return stats
+
+    def _chunk_example(self, chunk: Document) -> Dict[str, Any]:
+        text = " ".join((chunk.page_content or "").split())
+        return {
+            "file_name": chunk.metadata.get("file_name"),
+            "page_start": chunk.metadata.get("page_start"),
+            "page_end": chunk.metadata.get("page_end"),
+            "chunk_id": chunk.metadata.get("chunk_id"),
+            "chunk_size": chunk.metadata.get("chunk_size", len(chunk.page_content)),
+            "chunk_quality": chunk.metadata.get("chunk_quality"),
+            "chunk_quality_reason": chunk.metadata.get("chunk_quality_reason"),
+            "chunk_size_bucket": chunk.metadata.get("chunk_size_bucket"),
+            "preview": text[:220],
+        }

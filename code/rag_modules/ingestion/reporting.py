@@ -50,6 +50,13 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
         f"- Average chunk size: {stats.get('avg_chunk_size', 0):.1f}",
         f"- Short chunks (<100 chars): {stats.get('short_chunks', 0)}",
         f"- Long chunks (>2500 chars): {stats.get('long_chunks', 0)}",
+        f"- Raw chunks before quality pass: {stats.get('chunk_quality_raw_chunk_count', 0)}",
+        f"- Final chunks after quality pass: {stats.get('chunk_quality_final_chunk_count', 0)}",
+        f"- Boilerplate chunks dropped: {stats.get('chunk_quality_boilerplate_dropped', 0)}",
+        f"- Short chunks merged: {stats.get('chunk_quality_short_chunks_merged', 0)}",
+        f"- Title chunks merged into headings: {stats.get('chunk_quality_title_chunks_merged', 0)}",
+        f"- Long chunks split: {stats.get('chunk_quality_long_chunks_split', 0)}",
+        f"- Split child chunks created: {stats.get('chunk_quality_split_child_chunks', 0)}",
         f"- Chunks missing required metadata: {stats.get('chunks_missing_required_metadata', 0)}",
         f"- Parser warnings: {stats.get('warning_count', 0)}",
         f"- Suspect documents: {stats.get('suspect_documents', 0)}",
@@ -64,6 +71,20 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
     lines.extend(["", "## Chunks By Document Type", ""])
     for doc_type, count in sorted(stats.get("chunks_by_doc_type", {}).items()):
         lines.append(f"- {doc_type}: {count}")
+
+    lines.extend(["", "## Chunk Size Buckets", ""])
+    for bucket, count in sorted(stats.get("chunk_size_buckets", {}).items()):
+        lines.append(f"- {bucket}: {count}")
+
+    lines.extend(["", "## Chunk Quality Counts", ""])
+    for quality, count in sorted(stats.get("chunk_quality_counts", {}).items()):
+        lines.append(f"- {quality}: {count}")
+
+    lines.extend(["", "## Shortest Chunk Examples", ""])
+    _append_chunk_examples(lines, stats.get("shortest_chunk_examples", []))
+
+    lines.extend(["", "## Longest Chunk Examples", ""])
+    _append_chunk_examples(lines, stats.get("longest_chunk_examples", []))
 
     lines.extend(["", "## Selected Files", ""])
     selected_files = stats.get("selected_files", [])
@@ -120,3 +141,29 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
         lines.append("- None")
 
     return "\n".join(lines) + "\n"
+
+
+def _append_chunk_examples(lines: list[str], examples: Iterable[Dict[str, Any]]) -> None:
+    examples = list(examples)
+    if not examples:
+        lines.append("- None")
+        return
+
+    for example in examples[:20]:
+        page_start = example.get("page_start")
+        page_end = example.get("page_end")
+        if page_start and page_end and page_start != page_end:
+            page_text = f"p.{page_start}-{page_end}"
+        elif page_start:
+            page_text = f"p.{page_start}"
+        else:
+            page_text = "p.?"
+        preview = str(example.get("preview") or "").replace("|", "\\|")
+        lines.append(
+            "- "
+            f"{example.get('file_name')} {page_text}, "
+            f"size={example.get('chunk_size')}, "
+            f"bucket={example.get('chunk_size_bucket')}, "
+            f"quality={example.get('chunk_quality')}, "
+            f"chunk_id={example.get('chunk_id')}: {preview}"
+        )
