@@ -52,6 +52,8 @@ def retrieval_metrics(case: Dict[str, Any], docs: List[Document], top_k: int = 5
             "hit_rate_at_k": None,
             "precision_at_k": None,
             "recall_at_k": None,
+            "context_precision": None,
+            "context_recall": None,
             "f1_at_k": None,
             "mrr_at_k": None,
             "ndcg_at_k": None,
@@ -78,6 +80,8 @@ def retrieval_metrics(case: Dict[str, Any], docs: List[Document], top_k: int = 5
         "hit_rate_at_k": 1.0 if relevant_doc_count else 0.0,
         "precision_at_k": precision,
         "recall_at_k": recall,
+        "context_precision": None,
+        "context_recall": None,
         "f1_at_k": f1,
         "mrr_at_k": mrr,
         "ndcg_at_k": ndcg,
@@ -122,6 +126,21 @@ def apply_judge_scores(metrics: Dict[str, Any], judge_scores: Dict[str, Any]) ->
     generation["answer_relevance"] = judge_scores.get("answer_relevance", "skipped")
     generation["judge_error"] = judge_scores.get("error")
     metrics["generation"] = generation
+    return metrics
+
+
+def apply_context_judge_scores(metrics: Dict[str, Any], judge_scores: Dict[str, Any]) -> Dict[str, Any]:
+    metrics = dict(metrics)
+    retrieval = dict(metrics.get("retrieval") or {})
+    retrieval["context_precision"] = judge_scores.get("context_precision")
+    retrieval["context_recall"] = judge_scores.get("context_recall")
+    retrieval["context_judge_error"] = judge_scores.get("error")
+    retrieval["context_judge_reason"] = judge_scores.get("reason")
+    retrieval["context_judge_cache_hit"] = judge_scores.get("cache_hit")
+    retrieval["chunk_judgments"] = judge_scores.get("chunk_judgments") or []
+    retrieval["claim_coverage"] = judge_scores.get("claim_coverage") or []
+    retrieval["number_coverage"] = judge_scores.get("number_coverage") or []
+    metrics["retrieval"] = retrieval
     return metrics
 
 
@@ -185,6 +204,8 @@ def aggregate_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         ("retrieval", "hit_rate_at_k"),
         ("retrieval", "precision_at_k"),
         ("retrieval", "recall_at_k"),
+        ("retrieval", "context_precision"),
+        ("retrieval", "context_recall"),
         ("retrieval", "f1_at_k"),
         ("retrieval", "mrr_at_k"),
         ("retrieval", "ndcg_at_k"),
@@ -200,6 +221,7 @@ def aggregate_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         ("system", "embedding_api_calls"),
         ("system", "rerank_api_calls"),
         ("system", "llm_api_calls"),
+        ("system", "judge_llm_api_calls"),
         ("system", "rewrite_query_count"),
     ]
     summary: Dict[str, Any] = {"case_count": len(results)}

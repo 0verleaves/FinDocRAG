@@ -53,8 +53,8 @@ def _markdown_report(
         "",
         "## Case Results",
         "",
-        "| ID | Hit@K | Recall@K | MRR@K | NDCG@K | Claim Recall | Numeric Acc | Citation Acc | Abstention | Total ms |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| ID | Hit@K | Precision@K | Recall@K | Context Precision | Context Recall | MRR@K | NDCG@K | Claim Recall | Numeric Acc | Citation Acc | Abstention | Total ms |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     for result in results:
         metrics = result.get("metrics", {})
@@ -62,10 +62,13 @@ def _markdown_report(
         generation = metrics.get("generation", {})
         system = metrics.get("system", {})
         lines.append(
-            "| {id} | {hit} | {recall} | {mrr} | {ndcg} | {claim} | {num} | {cite} | {abstain} | {total} |".format(
+            "| {id} | {hit} | {precision} | {recall} | {context_precision} | {context_recall} | {mrr} | {ndcg} | {claim} | {num} | {cite} | {abstain} | {total} |".format(
                 id=result.get("id"),
                 hit=_format_value(retrieval.get("hit_rate_at_k")),
+                precision=_format_value(retrieval.get("precision_at_k")),
                 recall=_format_value(retrieval.get("recall_at_k")),
+                context_precision=_format_value(retrieval.get("context_precision")),
+                context_recall=_format_value(retrieval.get("context_recall")),
                 mrr=_format_value(retrieval.get("mrr_at_k")),
                 ndcg=_format_value(retrieval.get("ndcg_at_k")),
                 claim=_format_value(generation.get("claim_recall")),
@@ -94,6 +97,11 @@ def _markdown_report(
         for index, query in enumerate(expanded_queries, 1):
             lines.append(f"- q{index}: {query}")
         lines.append("")
+
+    context_judge_lines = _context_judge_lines(results)
+    if context_judge_lines:
+        lines.extend(["", "## Context Judge", ""])
+        lines.extend(context_judge_lines)
 
     lines.extend(["", "## Retrieved Sources", ""])
     for result in results:
@@ -137,6 +145,72 @@ def _failure_lines(results: List[Dict[str, Any]]) -> List[str]:
         if reasons:
             lines.append(f"- `{result.get('id')}`: {', '.join(reasons)}")
     return lines
+
+
+def _context_judge_lines(results: List[Dict[str, Any]]) -> List[str]:
+    lines = []
+    for result in results:
+        retrieval = result.get("metrics", {}).get("retrieval", {})
+        chunk_judgments = retrieval.get("chunk_judgments") or []
+        claim_coverage = retrieval.get("claim_coverage") or []
+        number_coverage = retrieval.get("number_coverage") or []
+        if not chunk_judgments and not claim_coverage and not number_coverage and not retrieval.get("context_judge_error"):
+            continue
+
+        lines.append(f"### {result.get('id')}")
+        lines.append(f"- Context Precision: {_format_value(retrieval.get('context_precision'))}")
+        lines.append(f"- Context Recall: {_format_value(retrieval.get('context_recall'))}")
+        if retrieval.get("context_judge_cache_hit") is not None:
+            lines.append(f"- Cache hit: {retrieval.get('context_judge_cache_hit')}")
+        if retrieval.get("context_judge_error"):
+            lines.append(f"- Error: {retrieval.get('context_judge_error')}")
+        if retrieval.get("context_judge_reason"):
+            lines.append(f"- Reason: {retrieval.get('context_judge_reason')}")
+
+        if chunk_judgments:
+            lines.append("")
+            lines.append("| Rank | Relevant | Reason |")
+            lines.append("| ---: | ---: | --- |")
+            for item in chunk_judgments:
+                lines.append(
+                    "| {rank} | {relevant} | {reason} |".format(
+                        rank=item.get("rank"),
+                        relevant=item.get("relevant"),
+                        reason=_escape_table_text(item.get("reason")),
+                    )
+                )
+        if claim_coverage:
+            lines.append("")
+            lines.append("| Claim | Supported | Ranks |")
+            lines.append("| --- | ---: | --- |")
+            for item in claim_coverage:
+                lines.append(
+                    "| {claim} | {supported} | {ranks} |".format(
+                        claim=_escape_table_text(item.get("claim")),
+                        supported=item.get("supported"),
+                        ranks=", ".join(str(rank) for rank in item.get("supporting_ranks") or []),
+                    )
+                )
+        if number_coverage:
+            lines.append("")
+            lines.append("| Number | Supported | Ranks |")
+            lines.append("| --- | ---: | --- |")
+            for item in number_coverage:
+                label = item.get("label") or ""
+                value = item.get("value") or ""
+                lines.append(
+                    "| {number} | {supported} | {ranks} |".format(
+                        number=_escape_table_text(f"{label}: {value}".strip(": ")),
+                        supported=item.get("supported"),
+                        ranks=", ".join(str(rank) for rank in item.get("supporting_ranks") or []),
+                    )
+                )
+        lines.append("")
+    return lines
+
+
+def _escape_table_text(value: Any) -> str:
+    return str(value or "").replace("|", "\\|").replace("\n", " ")
 
 
 def _format_value(value: Any) -> str:

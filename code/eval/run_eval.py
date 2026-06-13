@@ -16,14 +16,20 @@ sys.path.insert(0, str(EVAL_ROOT))
 from config import DEFAULT_CONFIG, RAGConfig
 from judge import create_judge
 from main import RecipeRAGSystem
-from metrics import aggregate_results, apply_judge_scores, evaluate_case, serialize_doc
+from metrics import (
+    aggregate_results,
+    apply_context_judge_scores,
+    apply_judge_scores,
+    evaluate_case,
+    serialize_doc,
+)
 from reporting import write_reports
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run financial RAG evaluation.")
     parser.add_argument("--cases", required=True, help="JSONL evaluation case file.")
-    parser.add_argument("--retrieval-only", action="store_true", help="Skip answer generation and LLM judge.")
+    parser.add_argument("--retrieval-only", action="store_true", help="Skip answer generation. Context judge can still run with --enable-judge.")
     parser.add_argument("--retrieval-mode", choices=["basic", "enhanced"], default="enhanced")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--candidate-k", type=int, default=None)
@@ -53,7 +59,7 @@ def main() -> None:
                 top_k=args.top_k,
                 candidate_k=args.candidate_k,
                 retrieval_only=args.retrieval_only,
-                enable_judge=False if args.retrieval_only else args.enable_judge,
+                enable_judge=args.enable_judge,
                 judge_model=args.judge_model,
                 parser_mode=args.parser_mode,
                 experiment=experiment,
@@ -90,7 +96,7 @@ def main() -> None:
         top_k=args.top_k,
         candidate_k=args.candidate_k,
         retrieval_only=args.retrieval_only,
-        enable_judge=False if args.retrieval_only else args.enable_judge,
+        enable_judge=args.enable_judge,
         judge_model=args.judge_model,
         parser_mode=args.parser_mode,
         experiment=args.retrieval_mode if not args.no_rerank else f"{args.retrieval_mode}_no_rerank",
@@ -166,14 +172,31 @@ def run_eval(
             generation_latency_ms=generation_latency_ms,
             total_latency_ms=elapsed_ms(total_start),
         )
-        if judge and answer is not None:
+        if judge:
             judge_call_count = 0
             try:
+                context_judge_scores = judge.evaluate_context_quality(case, context_docs, top_k=top_k)
+                judge_call_count += 0 if context_judge_scores.get("cache_hit") else 1
+            except Exception as exc:
+                context_judge_scores = {
+                    "error": str(exc),
+                    "context_precision": None,
+                    "context_recall": None,
+                    "chunk_judgments": [],
+                    "claim_coverage": [],
+                    "number_coverage": [],
+                }
+                judge_call_count += 1
+            metrics = apply_context_judge_scores(metrics, context_judge_scores)
+
+        if judge and answer is not None:
+            try:
                 judge_scores = judge.evaluate(case["question"], context_docs, answer)
-                judge_call_count = 1
+                judge_call_count += 1
             except Exception as exc:
                 judge_scores = {"error": str(exc), "faithfulness": "skipped", "answer_relevance": "skipped"}
             metrics = apply_judge_scores(metrics, judge_scores)
+        if judge:
             metrics["system"]["judge_llm_api_calls"] = judge_call_count
 
         result = {
@@ -241,9 +264,11 @@ def print_case_summary(result: Dict[str, Any]) -> None:
     retrieval = result["metrics"]["retrieval"]
     generation = result["metrics"]["generation"]
     print(
-        "  Hit@K={hit} Recall@K={recall} MRR@K={mrr} ClaimRecall={claim} Abstention={abstention}".format(
+        "  Hit@K={hit} Recall@K={recall} ContextPrecision={context_precision} ContextRecall={context_recall} MRR@K={mrr} ClaimRecall={claim} Abstention={abstention}".format(
             hit=format_value(retrieval.get("hit_rate_at_k")),
             recall=format_value(retrieval.get("recall_at_k")),
+            context_precision=format_value(retrieval.get("context_precision")),
+            context_recall=format_value(retrieval.get("context_recall")),
             mrr=format_value(retrieval.get("mrr_at_k")),
             claim=format_value(generation.get("claim_recall")),
             abstention=format_value(generation.get("abstention_accuracy")),
@@ -257,6 +282,8 @@ def print_experiment_summary(name: str, summary: Dict[str, Any]) -> None:
         "retrieval.hit_rate_at_k",
         "retrieval.precision_at_k",
         "retrieval.recall_at_k",
+        "retrieval.context_precision",
+        "retrieval.context_recall",
         "retrieval.mrr_at_k",
         "retrieval.ndcg_at_k",
         "generation.claim_recall",
