@@ -16,6 +16,7 @@ sys.path.insert(0, str(EVAL_ROOT))
 from config import DEFAULT_CONFIG, RAGConfig
 from judge import create_judge
 from main import RecipeRAGSystem
+from rag_modules.context_assembly import ContextAssemblyModule
 from metrics import (
     aggregate_results,
     apply_context_judge_scores,
@@ -154,6 +155,7 @@ def run_eval(
         retrieval_latency_ms = elapsed_ms(retrieval_start)
         debug = dict(rag_system.retrieval_module.last_debug or {})
         context_docs = rag_system.data_module.get_parent_documents(final_docs)
+        assembled_context_docs = context_docs
 
         answer = None
         generation_latency_ms = 0.0
@@ -161,12 +163,20 @@ def run_eval(
             generation_start = time.perf_counter()
             answer = rag_system.generation_module.generate_answer(case["question"], context_docs)
             generation_latency_ms = elapsed_ms(generation_start)
+            assembled_context_docs = rag_system.generation_module.last_context_docs or context_docs
+            debug["context_assembly"] = rag_system.generation_module.last_context_debug
+        else:
+            assembler = ContextAssemblyModule(rag_system._create_context_assembly_config())
+            assembly_result = assembler.assemble(case["question"], context_docs)
+            assembled_context_docs = assembly_result.docs
+            debug["context_assembly"] = assembly_result.debug
 
         metrics = evaluate_case(
             case,
             context_docs,
             debug,
             answer=answer,
+            generation_docs=assembled_context_docs,
             top_k=top_k,
             retrieval_latency_ms=retrieval_latency_ms,
             generation_latency_ms=generation_latency_ms,
@@ -175,7 +185,7 @@ def run_eval(
         if judge:
             judge_call_count = 0
             try:
-                context_judge_scores = judge.evaluate_context_quality(case, context_docs, top_k=top_k)
+                context_judge_scores = judge.evaluate_context_quality(case, assembled_context_docs, top_k=top_k)
                 judge_call_count += 0 if context_judge_scores.get("cache_hit") else 1
             except Exception as exc:
                 context_judge_scores = {
@@ -191,7 +201,7 @@ def run_eval(
 
         if judge and answer is not None:
             try:
-                judge_scores = judge.evaluate(case["question"], context_docs, answer)
+                judge_scores = judge.evaluate(case["question"], assembled_context_docs, answer)
                 judge_call_count += 1
             except Exception as exc:
                 judge_scores = {"error": str(exc), "faithfulness": "skipped", "answer_relevance": "skipped"}
@@ -208,8 +218,9 @@ def run_eval(
             "answer": answer,
             "metrics": metrics,
             "query_plan": debug.get("query_plan"),
-            "retrieved_docs": [serialize_doc(doc, rank) for rank, doc in enumerate(context_docs[:top_k], 1)],
+            "retrieved_docs": [serialize_doc(doc, rank) for rank, doc in enumerate(assembled_context_docs[:top_k], 1)],
             "debug_counts": debug_counts(debug),
+            "context_assembly": debug.get("context_assembly"),
         }
         results.append(result)
         print_case_summary(result)

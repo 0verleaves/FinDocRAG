@@ -103,12 +103,17 @@ def _markdown_report(
         lines.extend(["", "## Context Judge", ""])
         lines.extend(context_judge_lines)
 
+    context_assembly_lines = _context_assembly_lines(results)
+    if context_assembly_lines:
+        lines.extend(["", "## Context Assembly", ""])
+        lines.extend(context_assembly_lines)
+
     lines.extend(["", "## Retrieved Sources", ""])
     for result in results:
         lines.append(f"### {result.get('id')}")
         for doc in result.get("retrieved_docs", []):
             lines.append(
-                "- #{rank} {file}, p.{page_start}-{page_end}, chunk_id={chunk_id}, rerank={rerank}, boost={boost}, via={via}".format(
+                "- #{rank} {file}, p.{page_start}-{page_end}, chunk_id={chunk_id}, rerank={rerank}, boost={boost}, action={action}, via={via}".format(
                     rank=doc.get("rank"),
                     file=doc.get("file_name"),
                     page_start=doc.get("page_start") or "?",
@@ -116,6 +121,7 @@ def _markdown_report(
                     chunk_id=doc.get("chunk_id"),
                     rerank=_format_value(doc.get("rerank_score")),
                     boost=_format_value(doc.get("metadata_boost_score")),
+                    action=doc.get("context_assembly_action") or "single_chunk",
                     via=", ".join(doc.get("retrieval_sources") or []),
                 )
             )
@@ -145,6 +151,35 @@ def _failure_lines(results: List[Dict[str, Any]]) -> List[str]:
         if reasons:
             lines.append(f"- `{result.get('id')}`: {', '.join(reasons)}")
     return lines
+
+
+def _context_assembly_lines(results: List[Dict[str, Any]]) -> List[str]:
+    lines = [
+        "| ID | Docs Before | Docs After | Chars Before | Chars After | Reduction | Exact Drop | Near Drop | Merged | Compressed | Truncated |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    has_context_assembly = False
+    for result in results:
+        debug = result.get("context_assembly") or {}
+        if not debug:
+            continue
+        has_context_assembly = True
+        lines.append(
+            "| {id} | {before_docs} | {after_docs} | {before_chars} | {after_chars} | {reduction} | {exact} | {near} | {merged} | {compressed} | {truncated} |".format(
+                id=result.get("id"),
+                before_docs=_format_value(debug.get("original_doc_count")),
+                after_docs=_format_value(debug.get("final_doc_count")),
+                before_chars=_format_value(debug.get("original_chars")),
+                after_chars=_format_value(debug.get("final_chars")),
+                reduction=_format_value(debug.get("char_reduction_ratio")),
+                exact=_format_value(debug.get("exact_dedup_dropped")),
+                near=_format_value(debug.get("near_dedup_dropped")),
+                merged=_format_value(debug.get("adjacent_merged")),
+                compressed=_format_value(debug.get("compressed_docs")),
+                truncated=_format_value(debug.get("truncated")),
+            )
+        )
+    return lines if has_context_assembly else []
 
 
 def _context_judge_lines(results: List[Dict[str, Any]]) -> List[str]:

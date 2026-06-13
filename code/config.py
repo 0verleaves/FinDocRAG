@@ -70,6 +70,18 @@ class RAGConfig:
     # 生成配置
     max_tokens: int = 2048
     context_max_chars: int = 8000
+    context_assembly_enabled: bool = True
+    context_dedup_enabled: bool = True
+    context_near_dedup_enabled: bool = True
+    context_near_duplicate_threshold: float = 0.85
+    context_adjacent_merge_enabled: bool = True
+    context_adjacent_merge_max_docs: int = 2
+    context_compression_enabled: bool = True
+    context_top_n: int = 5
+    context_per_chunk_max_chars: int = 1200
+    context_min_chunk_chars_for_compression: int = 600
+    context_sentence_top_n: int = 6
+    context_keep_table_header: bool = True
 
     def __post_init__(self):
         """初始化后的处理"""
@@ -131,7 +143,19 @@ class RAGConfig:
             'rerank_document_max_chars': self.rerank_document_max_chars,
             'rerank_fail_open': self.rerank_fail_open,
             'max_tokens': self.max_tokens,
-            'context_max_chars': self.context_max_chars
+            'context_max_chars': self.context_max_chars,
+            'context_assembly_enabled': self.context_assembly_enabled,
+            'context_dedup_enabled': self.context_dedup_enabled,
+            'context_near_dedup_enabled': self.context_near_dedup_enabled,
+            'context_near_duplicate_threshold': self.context_near_duplicate_threshold,
+            'context_adjacent_merge_enabled': self.context_adjacent_merge_enabled,
+            'context_adjacent_merge_max_docs': self.context_adjacent_merge_max_docs,
+            'context_compression_enabled': self.context_compression_enabled,
+            'context_top_n': self.context_top_n,
+            'context_per_chunk_max_chars': self.context_per_chunk_max_chars,
+            'context_min_chunk_chars_for_compression': self.context_min_chunk_chars_for_compression,
+            'context_sentence_top_n': self.context_sentence_top_n,
+            'context_keep_table_header': self.context_keep_table_header
         }
 
 # 默认配置实例

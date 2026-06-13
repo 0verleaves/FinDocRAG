@@ -12,6 +12,8 @@ from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
+from .context_assembly import ContextAssemblyConfig, ContextAssemblyModule
+
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +100,17 @@ class GenerationIntegrationModule:
         model_name: str = "kimi-k2.5",
         max_tokens: int = 2048,
         context_max_chars: int = 8000,
+        context_assembly_config: Optional[ContextAssemblyConfig] = None,
     ):
         self.model_name = model_name
         self.max_tokens = max_tokens
         self.context_max_chars = context_max_chars
+        self.context_assembler = ContextAssemblyModule(
+            context_assembly_config
+            or ContextAssemblyConfig(max_chars=context_max_chars)
+        )
+        self.last_context_debug: Dict[str, Any] = {}
+        self.last_context_docs: List[Document] = []
         self.llm = None
         self.setup_llm()
 
@@ -128,7 +137,7 @@ class GenerationIntegrationModule:
         if not context_docs:
             return "根据当前知识库无法确定。\n\n参考来源：\n- 无"
 
-        context = self.build_context(context_docs, max_chars=context_max_chars)
+        context = self.build_context(context_docs, question=question, max_chars=context_max_chars)
         prompt = self._answer_prompt()
         chain = prompt | self.llm | StrOutputParser()
         return chain.invoke({"question": question, "context": context})
@@ -143,40 +152,68 @@ class GenerationIntegrationModule:
             yield "根据当前知识库无法确定。\n\n参考来源：\n- 无"
             return
 
-        context = self.build_context(context_docs, max_chars=context_max_chars)
+        context = self.build_context(context_docs, question=question, max_chars=context_max_chars)
         prompt = self._answer_prompt()
         chain = prompt | self.llm | StrOutputParser()
         for chunk in chain.stream({"question": question, "context": context}):
             yield chunk
 
-    def build_context(self, docs: List[Document], max_chars: Optional[int] = None) -> str:
-        max_chars = max_chars or self.context_max_chars
+    def assemble_context_docs(
+        self,
+        docs: List[Document],
+        question: str = "",
+        max_chars: Optional[int] = None,
+    ) -> List[Document]:
+        if max_chars is not None and max_chars != self.context_assembler.config.max_chars:
+            config = self.context_assembler.config
+            assembler = ContextAssemblyModule(
+                ContextAssemblyConfig(
+                    enabled=config.enabled,
+                    dedup_enabled=config.dedup_enabled,
+                    near_dedup_enabled=config.near_dedup_enabled,
+                    near_duplicate_threshold=config.near_duplicate_threshold,
+                    adjacent_merge_enabled=config.adjacent_merge_enabled,
+                    adjacent_merge_max_docs=config.adjacent_merge_max_docs,
+                    compression_enabled=config.compression_enabled,
+                    max_chars=max_chars,
+                    top_n=config.top_n,
+                    per_chunk_max_chars=config.per_chunk_max_chars,
+                    min_chunk_chars_for_compression=config.min_chunk_chars_for_compression,
+                    sentence_top_n=config.sentence_top_n,
+                    keep_table_header=config.keep_table_header,
+                )
+            )
+        else:
+            assembler = self.context_assembler
+
+        result = assembler.assemble(question, docs)
+        self.last_context_debug = result.debug
+        self.last_context_docs = result.docs
+        return result.docs
+
+    def build_context(
+        self,
+        docs: List[Document],
+        question: str = "",
+        max_chars: Optional[int] = None,
+    ) -> str:
         if not docs:
             return "暂无参考资料。"
 
         context_parts = []
-        current_length = 0
-        for index, doc in enumerate(self._dedupe_docs(docs), 1):
+        for index, doc in enumerate(self.assemble_context_docs(docs, question=question, max_chars=max_chars), 1):
             metadata = doc.metadata
             header = self._format_context_header(index, metadata)
             content = doc.page_content.strip()
-            available_chars = max_chars - current_length - len(header) - 32
-            if available_chars <= 0:
-                break
-            if len(content) > available_chars:
-                content = content[:available_chars].rstrip() + "\n...（已按上下文长度截断）"
-
             block = f"{header}\n内容:\n{content}\n"
             context_parts.append(block)
-            current_length += len(block)
-            if current_length >= max_chars:
-                break
 
         return "\n---\n".join(context_parts)
 
-    def format_sources(self, docs: List[Document]) -> str:
+    def format_sources(self, docs: List[Document], question: str = "") -> str:
         lines = []
-        for index, doc in enumerate(self._dedupe_docs(docs), 1):
+        source_docs = self.assemble_context_docs(docs, question=question) if question else self._dedupe_docs(docs)
+        for index, doc in enumerate(source_docs, 1):
             metadata = doc.metadata
             lines.append(
                 f"[{index}] {self._source_label(metadata)}, "
@@ -211,7 +248,8 @@ class GenerationIntegrationModule:
             f"文档类型: {metadata.get('doc_type', 'unknown')}\n"
             f"标题路径: {headings_text}\n"
             f"chunk_id: {metadata.get('chunk_id', 'unknown')}\n"
-            f"RRF分数: {metadata.get('rrf_score', 'unknown')}"
+            f"RRF分数: {metadata.get('rrf_score', 'unknown')}\n"
+            f"上下文处理: {metadata.get('context_assembly_action', 'single_chunk')}"
         )
 
     def _source_label(self, metadata: Dict[str, Any]) -> str:

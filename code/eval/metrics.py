@@ -18,13 +18,14 @@ def evaluate_case(
     final_docs: List[Document],
     debug: Dict[str, Any],
     answer: Optional[str] = None,
+    generation_docs: Optional[List[Document]] = None,
     top_k: int = 5,
     retrieval_latency_ms: float = 0.0,
     generation_latency_ms: float = 0.0,
     total_latency_ms: float = 0.0,
 ) -> Dict[str, Any]:
     retrieval = retrieval_metrics(case, final_docs, top_k=top_k)
-    generation = generation_metrics(case, answer, final_docs)
+    generation = generation_metrics(case, answer, generation_docs or final_docs)
     diagnostics = diagnostic_metrics(case, final_docs, debug, top_k=top_k)
     system = system_metrics(
         debug,
@@ -196,6 +197,14 @@ def system_metrics(
         "rerank_api_calls": 1 if rerank_enabled and rerank_candidates else 0,
         "llm_api_calls": 1 if answer is not None else 0,
         "rewrite_query_count": len(expanded_queries) if expanded_queries else 0,
+        "context_original_chars": (debug.get("context_assembly") or {}).get("original_chars"),
+        "context_final_chars": (debug.get("context_assembly") or {}).get("final_chars"),
+        "context_char_reduction_ratio": (debug.get("context_assembly") or {}).get("char_reduction_ratio"),
+        "context_exact_dedup_dropped": (debug.get("context_assembly") or {}).get("exact_dedup_dropped"),
+        "context_near_dedup_dropped": (debug.get("context_assembly") or {}).get("near_dedup_dropped"),
+        "context_adjacent_merged": (debug.get("context_assembly") or {}).get("adjacent_merged"),
+        "context_compressed_docs": (debug.get("context_assembly") or {}).get("compressed_docs"),
+        "context_truncated": 1 if (debug.get("context_assembly") or {}).get("truncated") else 0,
     }
 
 
@@ -223,6 +232,14 @@ def aggregate_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         ("system", "llm_api_calls"),
         ("system", "judge_llm_api_calls"),
         ("system", "rewrite_query_count"),
+        ("system", "context_original_chars"),
+        ("system", "context_final_chars"),
+        ("system", "context_char_reduction_ratio"),
+        ("system", "context_exact_dedup_dropped"),
+        ("system", "context_near_dedup_dropped"),
+        ("system", "context_adjacent_merged"),
+        ("system", "context_compressed_docs"),
+        ("system", "context_truncated"),
     ]
     summary: Dict[str, Any] = {"case_count": len(results)}
     for section, metric_name in metric_paths:
@@ -274,6 +291,9 @@ def serialize_doc(doc: Document, rank: int) -> Dict[str, Any]:
         "retrieval_sources": metadata.get("retrieval_sources"),
         "filter_reason": metadata.get("filter_reason"),
         "headings": metadata.get("headings"),
+        "context_assembly_action": metadata.get("context_assembly_action"),
+        "context_compressed": metadata.get("context_compressed"),
+        "merged_chunk_ids": metadata.get("merged_chunk_ids"),
         "snippet": " ".join(doc.page_content.split())[:320],
     }
 

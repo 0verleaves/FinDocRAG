@@ -18,6 +18,7 @@ from rag_modules import (
     IndexConstructionModule,
     RetrievalOptimizationModule,
 )
+from rag_modules.context_assembly import ContextAssemblyConfig
 from rag_modules.rerank import RerankConfig
 
 
@@ -120,6 +121,7 @@ class RecipeRAGSystem:
                 model_name=self.config.llm_model,
                 max_tokens=self.config.max_tokens,
                 context_max_chars=self.config.context_max_chars,
+                context_assembly_config=self._create_context_assembly_config(),
             )
         print("系统初始化完成。")
 
@@ -227,9 +229,10 @@ class RecipeRAGSystem:
         relevant_docs = self.data_module.get_parent_documents(relevant_chunks)
         if show_context:
             print("\n--- 检索上下文（调试）---")
-            print(self.generation_module.build_context(relevant_docs))
+            print(self.generation_module.build_context(relevant_docs, question=question))
+            self._print_context_assembly_debug()
             print("\n--- 检索来源（调试）---")
-            print(self.generation_module.format_sources(relevant_docs))
+            print(self.generation_module.format_sources(relevant_docs, question=question))
             print("")
 
         if stream:
@@ -341,6 +344,39 @@ class RecipeRAGSystem:
                 fail_open=self.config.rerank_fail_open,
             ),
         )
+
+    def _create_context_assembly_config(self) -> ContextAssemblyConfig:
+        return ContextAssemblyConfig(
+            enabled=self.config.context_assembly_enabled,
+            dedup_enabled=self.config.context_dedup_enabled,
+            near_dedup_enabled=self.config.context_near_dedup_enabled,
+            near_duplicate_threshold=self.config.context_near_duplicate_threshold,
+            adjacent_merge_enabled=self.config.context_adjacent_merge_enabled,
+            adjacent_merge_max_docs=self.config.context_adjacent_merge_max_docs,
+            compression_enabled=self.config.context_compression_enabled,
+            max_chars=self.config.context_max_chars,
+            top_n=self.config.context_top_n,
+            per_chunk_max_chars=self.config.context_per_chunk_max_chars,
+            min_chunk_chars_for_compression=self.config.context_min_chunk_chars_for_compression,
+            sentence_top_n=self.config.context_sentence_top_n,
+            keep_table_header=self.config.context_keep_table_header,
+        )
+
+    def _print_context_assembly_debug(self):
+        debug = self.generation_module.last_context_debug if self.generation_module else {}
+        if not debug:
+            return
+        print("\n--- 上下文组装（调试）---")
+        print(f"原始片段数: {debug.get('original_doc_count')}")
+        print(f"最终片段数: {debug.get('final_doc_count')}")
+        print(f"原始字符数: {debug.get('original_chars')}")
+        print(f"最终字符数: {debug.get('final_chars')}")
+        print(f"字符压缩比例: {debug.get('char_reduction_ratio')}")
+        print(f"精确去重丢弃: {debug.get('exact_dedup_dropped')}")
+        print(f"近似去重丢弃: {debug.get('near_dedup_dropped')}")
+        print(f"相邻合并数量: {debug.get('adjacent_merged')}")
+        print(f"压缩片段数: {debug.get('compressed_docs')}")
+        print(f"是否截断: {debug.get('truncated')}")
 
 
 def main():
