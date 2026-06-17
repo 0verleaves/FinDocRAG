@@ -99,6 +99,12 @@ class RecipeRAGSystem:
             chunk_tokenizer_model=self.config.chunk_tokenizer_model,
             chunk_max_tokens=self.config.chunk_max_tokens,
             chunk_quality_config=self._create_chunk_quality_config(),
+            parent_context_enabled=self.config.parent_context_enabled,
+            parent_context_strategy=self.config.parent_context_strategy,
+            parent_context_window_chunks=self.config.parent_context_window_chunks,
+            parent_context_same_heading_only=self.config.parent_context_same_heading_only,
+            parent_context_page_window=self.config.parent_context_page_window,
+            parent_context_max_chars_per_hit=self.config.parent_context_max_chars_per_hit,
         )
         if include_index:
             self.index_module = IndexConstructionModule(
@@ -234,6 +240,7 @@ class RecipeRAGSystem:
         if show_context:
             print("\n--- 检索上下文（调试）---")
             print(self.generation_module.build_context(relevant_docs, question=question))
+            self._print_parent_context_debug()
             self._print_context_assembly_debug()
             print("\n--- 检索来源（调试）---")
             print(self.generation_module.format_sources(relevant_docs, question=question))
@@ -412,6 +419,20 @@ class RecipeRAGSystem:
         print(f"相邻合并数量: {debug.get('adjacent_merged')}")
         print(f"压缩片段数: {debug.get('compressed_docs')}")
         print(f"是否截断: {debug.get('truncated')}")
+
+    def _print_parent_context_debug(self):
+        debug = self.data_module.last_parent_context_debug if self.data_module else {}
+        if not debug:
+            return
+        print("\n--- Parent-Child Lite（调试）---")
+        print(f"是否启用: {debug.get('enabled')}")
+        print(f"策略: {debug.get('strategy')}")
+        print(f"原始命中数: {debug.get('raw_hit_count')}")
+        print(f"最终上下文文档数: {debug.get('final_context_doc_count')}")
+        print(f"发生扩展的命中数: {debug.get('expanded_hit_count')}")
+        print(f"扩展涉及 chunk 数: {debug.get('expanded_chunk_count')}")
+        print(f"扩展后字符数: {debug.get('expanded_chars')}")
+        print(f"去重上下文文档数: {debug.get('deduped_context_docs')}")
 
 
 def main():

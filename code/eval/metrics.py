@@ -206,6 +206,12 @@ def system_metrics(
         "context_adjacent_merged": (debug.get("context_assembly") or {}).get("adjacent_merged"),
         "context_compressed_docs": (debug.get("context_assembly") or {}).get("compressed_docs"),
         "context_truncated": 1 if (debug.get("context_assembly") or {}).get("truncated") else 0,
+        "parent_context_enabled": 1 if (debug.get("parent_context") or {}).get("enabled") else 0,
+        "parent_context_raw_hit_count": (debug.get("parent_context") or {}).get("raw_hit_count"),
+        "parent_context_final_doc_count": (debug.get("parent_context") or {}).get("final_context_doc_count"),
+        "parent_context_expanded_hit_count": (debug.get("parent_context") or {}).get("expanded_hit_count"),
+        "parent_context_expanded_chunk_count": (debug.get("parent_context") or {}).get("expanded_chunk_count"),
+        "parent_context_expanded_chars": (debug.get("parent_context") or {}).get("expanded_chars"),
     }
 
 
@@ -242,6 +248,12 @@ def aggregate_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         ("system", "context_adjacent_merged"),
         ("system", "context_compressed_docs"),
         ("system", "context_truncated"),
+        ("system", "parent_context_enabled"),
+        ("system", "parent_context_raw_hit_count"),
+        ("system", "parent_context_final_doc_count"),
+        ("system", "parent_context_expanded_hit_count"),
+        ("system", "parent_context_expanded_chunk_count"),
+        ("system", "parent_context_expanded_chars"),
     ]
     summary: Dict[str, Any] = {"case_count": len(results)}
     for section, metric_name in metric_paths:

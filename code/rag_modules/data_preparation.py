@@ -45,6 +45,12 @@ class DataPreparationModule:
         chunk_tokenizer_model: str = "BAAI/bge-m3",
         chunk_max_tokens: int = 1024,
         chunk_quality_config: Optional[ChunkQualityConfig] = None,
+        parent_context_enabled: bool = True,
+        parent_context_strategy: str = "local_window_v1",
+        parent_context_window_chunks: int = 1,
+        parent_context_same_heading_only: bool = False,
+        parent_context_page_window: int = 1,
+        parent_context_max_chars_per_hit: int = 1800,
     ):
         self.data_path = Path(data_path).resolve()
         self.limit = limit
@@ -60,9 +66,16 @@ class DataPreparationModule:
         self.chunk_max_tokens = chunk_max_tokens
         self.chunk_quality_config = chunk_quality_config or ChunkQualityConfig()
         self.chunk_quality_stats = ChunkQualityStats()
+        self.parent_context_enabled = parent_context_enabled
+        self.parent_context_strategy = parent_context_strategy
+        self.parent_context_window_chunks = parent_context_window_chunks
+        self.parent_context_same_heading_only = parent_context_same_heading_only
+        self.parent_context_page_window = parent_context_page_window
+        self.parent_context_max_chars_per_hit = parent_context_max_chars_per_hit
         self.documents: List[Document] = []
         self.chunks: List[Document] = []
         self.parent_child_map: Dict[str, str] = {}
+        self.last_parent_context_debug: Dict[str, Any] = {}
         self.document_records: List[Dict[str, Any]] = []
         self.failed_documents: List[Dict[str, Any]] = []
         self.selected_files: List[str] = []
@@ -267,17 +280,226 @@ class DataPreparationModule:
         )
 
     def get_parent_documents(self, child_chunks: List[Document]) -> List[Document]:
-        # Stage 2 does not add a parent-child retriever. Use the retrieved chunks
-        # themselves as generation context while preserving deterministic order.
+        if not self.parent_context_enabled:
+            docs = self._dedupe_documents(child_chunks)
+            self.last_parent_context_debug = self._parent_context_debug(
+                raw_count=len(child_chunks),
+                expanded_docs=docs,
+                expanded_chunk_count=len(docs),
+                deduped_count=len(child_chunks) - len(docs),
+            )
+            return docs
+
+        chunks_by_doc = self._chunks_by_doc_id()
+        expanded_docs: List[Document] = []
+        expanded_chunk_ids = set()
+        missing_hits = 0
+
+        for child in child_chunks:
+            child_id = child.metadata.get("chunk_id")
+            doc_chunks = chunks_by_doc.get(child.metadata.get("doc_id"), [])
+            child_position = self._find_chunk_position(doc_chunks, child_id)
+            if child_position is None:
+                missing_hits += 1
+                expanded_docs.append(child)
+                if child_id:
+                    expanded_chunk_ids.add(child_id)
+                continue
+
+            selected_chunks = self._select_parent_window(doc_chunks, child_position)
+            for selected in selected_chunks:
+                chunk_id = selected.metadata.get("chunk_id")
+                if chunk_id:
+                    expanded_chunk_ids.add(chunk_id)
+            expanded_docs.append(self._build_parent_context_doc(child, selected_chunks))
+
+        deduped_docs = self._dedupe_documents(expanded_docs)
+        self.last_parent_context_debug = self._parent_context_debug(
+            raw_count=len(child_chunks),
+            expanded_docs=deduped_docs,
+            expanded_chunk_count=len(expanded_chunk_ids),
+            deduped_count=len(expanded_docs) - len(deduped_docs),
+            missing_hits=missing_hits,
+        )
+        return deduped_docs
+
+    def _dedupe_documents(self, docs: List[Document]) -> List[Document]:
         seen = set()
-        parent_docs: List[Document] = []
-        for chunk in child_chunks:
-            key = chunk.metadata.get("chunk_id") or chunk.metadata.get("content_hash") or chunk.page_content
+        deduped: List[Document] = []
+        for chunk in docs:
+            key = (
+                chunk.metadata.get("parent_context_id")
+                or chunk.metadata.get("chunk_id")
+                or chunk.metadata.get("content_hash")
+                or chunk.page_content
+            )
             if key in seen:
                 continue
             seen.add(key)
-            parent_docs.append(chunk)
-        return parent_docs
+            deduped.append(chunk)
+        return deduped
+
+    def _chunks_by_doc_id(self) -> Dict[str, List[Document]]:
+        by_doc: Dict[str, List[Document]] = {}
+        for chunk in self.chunks:
+            doc_id = chunk.metadata.get("doc_id")
+            if not doc_id:
+                continue
+            by_doc.setdefault(doc_id, []).append(chunk)
+        for doc_id, chunks in by_doc.items():
+            by_doc[doc_id] = sorted(
+                chunks,
+                key=lambda item: (
+                    item.metadata.get("chunk_index") if item.metadata.get("chunk_index") is not None else 10**9,
+                    item.metadata.get("page_start") if item.metadata.get("page_start") is not None else 10**9,
+                    item.metadata.get("chunk_id") or "",
+                ),
+            )
+        return by_doc
+
+    def _find_chunk_position(self, doc_chunks: List[Document], chunk_id: Optional[str]) -> Optional[int]:
+        if not chunk_id:
+            return None
+        for index, chunk in enumerate(doc_chunks):
+            if chunk.metadata.get("chunk_id") == chunk_id:
+                return index
+        return None
+
+    def _select_parent_window(self, doc_chunks: List[Document], child_position: int) -> List[Document]:
+        child = doc_chunks[child_position]
+        candidates = []
+        for index, candidate in enumerate(doc_chunks):
+            if self._is_parent_context_candidate(child, candidate, child_position, index):
+                candidates.append((index, candidate))
+
+        ordered_for_budget = sorted(
+            candidates,
+            key=lambda item: (
+                0 if item[0] == child_position else 1,
+                abs(item[0] - child_position),
+                item[0],
+            ),
+        )
+        selected = []
+        selected_chars = 0
+        child_id = child.metadata.get("chunk_id")
+        for _, candidate in ordered_for_budget:
+            content_len = len(candidate.page_content or "")
+            candidate_id = candidate.metadata.get("chunk_id")
+            if (
+                selected
+                and self.parent_context_max_chars_per_hit > 0
+                and selected_chars + content_len > self.parent_context_max_chars_per_hit
+                and candidate_id != child_id
+            ):
+                continue
+            selected.append(candidate)
+            selected_chars += content_len
+
+        return sorted(selected, key=lambda item: item.metadata.get("chunk_index", 10**9))
+
+    def _is_parent_context_candidate(
+        self,
+        child: Document,
+        candidate: Document,
+        child_position: int,
+        candidate_position: int,
+    ) -> bool:
+        if child.metadata.get("chunk_id") == candidate.metadata.get("chunk_id"):
+            return True
+        same_parent_chunk = (
+            child.metadata.get("parent_chunk_id")
+            and child.metadata.get("parent_chunk_id") == candidate.metadata.get("parent_chunk_id")
+        )
+        chunk_close = abs(candidate_position - child_position) <= max(self.parent_context_window_chunks, 0)
+        page_close = self._pages_within_window(child.metadata, candidate.metadata)
+        heading_ok = (
+            self._headings_compatible(child.metadata, candidate.metadata)
+            if self.parent_context_same_heading_only
+            else True
+        )
+        return heading_ok and (same_parent_chunk or chunk_close or page_close)
+
+    def _pages_within_window(self, child: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
+        if self.parent_context_page_window < 0:
+            return False
+        child_start = child.get("page_start")
+        child_end = child.get("page_end") or child_start
+        candidate_start = candidate.get("page_start")
+        candidate_end = candidate.get("page_end") or candidate_start
+        if child_start is None or child_end is None or candidate_start is None or candidate_end is None:
+            return False
+        return (
+            int(candidate_start) <= int(child_end) + self.parent_context_page_window
+            and int(candidate_end) >= int(child_start) - self.parent_context_page_window
+        )
+
+    def _headings_compatible(self, left: Dict[str, Any], right: Dict[str, Any]) -> bool:
+        left_headings = left.get("headings") or []
+        right_headings = right.get("headings") or []
+        if not left_headings or not right_headings:
+            return True
+        return list(left_headings) == list(right_headings) or left_headings[-1:] == right_headings[-1:]
+
+    def _build_parent_context_doc(self, child: Document, selected_chunks: List[Document]) -> Document:
+        if len(selected_chunks) <= 1:
+            metadata = dict(child.metadata)
+            metadata.update({
+                "parent_context_strategy": self.parent_context_strategy,
+                "parent_context_id": metadata.get("chunk_id"),
+                "expanded_from_chunk_ids": [metadata.get("chunk_id")] if metadata.get("chunk_id") else [],
+                "child_chunk_id": metadata.get("chunk_id"),
+                "parent_context_chunk_count": 1,
+                "context_assembly_action": "parent_context_single",
+            })
+            return Document(page_content=child.page_content, metadata=metadata)
+
+        contents = []
+        for chunk in selected_chunks:
+            contents.append(chunk.page_content.strip())
+        content = clean_text("\n\n".join(item for item in contents if item))
+        metadata = dict(child.metadata)
+        expanded_ids = [chunk.metadata.get("chunk_id") for chunk in selected_chunks if chunk.metadata.get("chunk_id")]
+        metadata.update({
+            "parent_context_strategy": self.parent_context_strategy,
+            "parent_context_id": stable_hash(":".join(expanded_ids), length=24) if expanded_ids else metadata.get("chunk_id"),
+            "expanded_from_chunk_ids": expanded_ids,
+            "child_chunk_id": child.metadata.get("chunk_id"),
+            "parent_context_chunk_count": len(selected_chunks),
+            "parent_context_chars": len(content),
+            "page_start": self._min_present(chunk.metadata.get("page_start") for chunk in selected_chunks),
+            "page_end": self._max_present(chunk.metadata.get("page_end") for chunk in selected_chunks),
+            "headings": self._merge_list_metadata(selected_chunks, "headings"),
+            "context_assembly_action": "parent_context_expanded",
+        })
+        return Document(page_content=content, metadata=metadata)
+
+    def _parent_context_debug(
+        self,
+        raw_count: int,
+        expanded_docs: List[Document],
+        expanded_chunk_count: int,
+        deduped_count: int,
+        missing_hits: int = 0,
+    ) -> Dict[str, Any]:
+        expanded_hit_count = sum(
+            1 for doc in expanded_docs if doc.metadata.get("parent_context_chunk_count", 1) > 1
+        )
+        return {
+            "enabled": self.parent_context_enabled,
+            "strategy": self.parent_context_strategy,
+            "raw_hit_count": raw_count,
+            "final_context_doc_count": len(expanded_docs),
+            "expanded_hit_count": expanded_hit_count,
+            "expanded_chunk_count": expanded_chunk_count,
+            "deduped_context_docs": deduped_count,
+            "missing_hit_count": missing_hits,
+            "window_chunks": self.parent_context_window_chunks,
+            "page_window": self.parent_context_page_window,
+            "same_heading_only": self.parent_context_same_heading_only,
+            "max_chars_per_hit": self.parent_context_max_chars_per_hit,
+            "expanded_chars": sum(len(doc.page_content or "") for doc in expanded_docs),
+        }
 
     @classmethod
     def get_supported_categories(cls) -> List[str]:
@@ -589,6 +811,22 @@ class DataPreparationModule:
         ]:
             record.pop(key, None)
         return record
+
+    def _merge_list_metadata(self, docs: List[Document], key: str) -> List[Any]:
+        values = []
+        for doc in docs:
+            for value in doc.metadata.get(key) or []:
+                if value not in values:
+                    values.append(value)
+        return values
+
+    def _min_present(self, values: Iterable[Any]) -> Optional[Any]:
+        present = [value for value in values if value is not None]
+        return min(present) if present else None
+
+    def _max_present(self, values: Iterable[Any]) -> Optional[Any]:
+        present = [value for value in values if value is not None]
+        return max(present) if present else None
 
     def _merge_chunk_quality_stats(self, stats: ChunkQualityStats) -> None:
         self.chunk_quality_stats.raw_chunk_count += stats.raw_chunk_count

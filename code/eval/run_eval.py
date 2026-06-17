@@ -40,6 +40,9 @@ def main() -> None:
     parser.add_argument("--max-cases", type=int, default=None)
     parser.add_argument("--compare", default=None, help="Comma-separated experiments: basic,enhanced,enhanced_no_rerank.")
     parser.add_argument("--parser-mode", choices=["docling_no_ocr", "docling_ocr"], default=None)
+    parser.add_argument("--limit", type=int, default=None, help="Limit PDF files when building/loading the eval index.")
+    parser.add_argument("--offset", type=int, default=0, help="Skip this many PDF files when building/loading the eval index.")
+    parser.add_argument("--file", dest="file_filter", default=None, help="Evaluate against one matching PDF path or file name.")
     parser.add_argument("--report-dir", default=str(CODE_ROOT / "eval_reports"))
     parser.add_argument("--no-stream", action="store_true", help="Accepted for CLI symmetry; eval always uses non-streaming.")
     args = parser.parse_args()
@@ -63,6 +66,9 @@ def main() -> None:
                 enable_judge=args.enable_judge,
                 judge_model=args.judge_model,
                 parser_mode=args.parser_mode,
+                limit=args.limit,
+                offset=args.offset,
+                file_filter=args.file_filter,
                 experiment=experiment,
             )
             all_results.extend(results)
@@ -73,6 +79,9 @@ def main() -> None:
             "cases": str(Path(args.cases)),
             "compare": args.compare,
             "top_k": args.top_k,
+            "limit": args.limit,
+            "offset": args.offset,
+            "file_filter": args.file_filter,
             "retrieval_only": args.retrieval_only,
             "comparison": comparison,
         }
@@ -100,6 +109,9 @@ def main() -> None:
         enable_judge=args.enable_judge,
         judge_model=args.judge_model,
         parser_mode=args.parser_mode,
+        limit=args.limit,
+        offset=args.offset,
+        file_filter=args.file_filter,
         experiment=args.retrieval_mode if not args.no_rerank else f"{args.retrieval_mode}_no_rerank",
     )
     print_experiment_summary("eval", summary)
@@ -108,6 +120,9 @@ def main() -> None:
         "retrieval_mode": args.retrieval_mode,
         "top_k": args.top_k,
         "candidate_k": args.candidate_k,
+        "limit": args.limit,
+        "offset": args.offset,
+        "file_filter": args.file_filter,
         "rerank_enabled": not args.no_rerank,
         "retrieval_only": args.retrieval_only,
         "enable_judge": args.enable_judge,
@@ -127,6 +142,9 @@ def run_eval(
     enable_judge: bool,
     judge_model: Optional[str],
     parser_mode: Optional[str],
+    limit: Optional[int],
+    offset: int,
+    file_filter: Optional[str],
     experiment: str,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     config = DEFAULT_CONFIG
@@ -139,6 +157,9 @@ def run_eval(
     rag_system = RecipeRAGSystem(
         config=config,
         require_api_key=not retrieval_only,
+        limit=limit,
+        offset=offset,
+        file_filter=file_filter,
         parser_mode=parser_mode,
         retrieval_mode=retrieval_mode,
         rerank_enabled=rerank_enabled,
@@ -155,6 +176,7 @@ def run_eval(
         retrieval_latency_ms = elapsed_ms(retrieval_start)
         debug = dict(rag_system.retrieval_module.last_debug or {})
         context_docs = rag_system.data_module.get_parent_documents(final_docs)
+        debug["parent_context"] = rag_system.data_module.last_parent_context_debug
         assembled_context_docs = context_docs
 
         answer = None
@@ -173,7 +195,7 @@ def run_eval(
 
         metrics = evaluate_case(
             case,
-            context_docs,
+            final_docs,
             debug,
             answer=answer,
             generation_docs=assembled_context_docs,
@@ -220,6 +242,7 @@ def run_eval(
             "query_plan": debug.get("query_plan"),
             "retrieved_docs": [serialize_doc(doc, rank) for rank, doc in enumerate(assembled_context_docs[:top_k], 1)],
             "debug_counts": debug_counts(debug),
+            "parent_context": debug.get("parent_context"),
             "context_assembly": debug.get("context_assembly"),
         }
         results.append(result)

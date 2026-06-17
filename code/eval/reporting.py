@@ -108,6 +108,11 @@ def _markdown_report(
         lines.extend(["", "## Context Assembly", ""])
         lines.extend(context_assembly_lines)
 
+    parent_context_lines = _parent_context_lines(results)
+    if parent_context_lines:
+        lines.extend(["", "## Parent-Child Lite", ""])
+        lines.extend(parent_context_lines)
+
     lines.extend(["", "## Retrieved Sources", ""])
     for result in results:
         lines.append(f"### {result.get('id')}")
@@ -181,6 +186,32 @@ def _context_assembly_lines(results: List[Dict[str, Any]]) -> List[str]:
             )
         )
     return lines if has_context_assembly else []
+
+
+def _parent_context_lines(results: List[Dict[str, Any]]) -> List[str]:
+    lines = [
+        "| ID | Enabled | Raw Hits | Context Docs | Expanded Hits | Expanded Chunks | Expanded Chars | Deduped Docs |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    has_parent_context = False
+    for result in results:
+        debug = result.get("parent_context") or {}
+        if not debug:
+            continue
+        has_parent_context = True
+        lines.append(
+            "| {id} | {enabled} | {raw} | {docs} | {hits} | {chunks} | {chars} | {deduped} |".format(
+                id=result.get("id"),
+                enabled=_format_value(debug.get("enabled")),
+                raw=_format_value(debug.get("raw_hit_count")),
+                docs=_format_value(debug.get("final_context_doc_count")),
+                hits=_format_value(debug.get("expanded_hit_count")),
+                chunks=_format_value(debug.get("expanded_chunk_count")),
+                chars=_format_value(debug.get("expanded_chars")),
+                deduped=_format_value(debug.get("deduped_context_docs")),
+            )
+        )
+    return lines if has_parent_context else []
 
 
 def _context_judge_lines(results: List[Dict[str, Any]]) -> List[str]:

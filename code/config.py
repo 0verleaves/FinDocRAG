@@ -26,7 +26,7 @@ class RAGConfig:
     # 模型配置
     parser_name: str = "docling"
     parser_mode: str = "docling_no_ocr"
-    docling_do_table_structure: bool = False
+    docling_do_table_structure: bool = True
     docling_batch_size: int = 1
     docling_queue_max_size: int = 8
     docling_cache_enabled: bool = True
@@ -88,6 +88,12 @@ class RAGConfig:
     context_min_chunk_chars_for_compression: int = 600
     context_sentence_top_n: int = 6
     context_keep_table_header: bool = True
+    parent_context_enabled: bool = True
+    parent_context_strategy: str = "local_window_v1"
+    parent_context_window_chunks: int = 1
+    parent_context_same_heading_only: bool = False
+    parent_context_page_window: int = 1
+    parent_context_max_chars_per_hit: int = 1800
 
     def __post_init__(self):
         """初始化后的处理"""
@@ -167,7 +173,13 @@ class RAGConfig:
             'context_per_chunk_max_chars': self.context_per_chunk_max_chars,
             'context_min_chunk_chars_for_compression': self.context_min_chunk_chars_for_compression,
             'context_sentence_top_n': self.context_sentence_top_n,
-            'context_keep_table_header': self.context_keep_table_header
+            'context_keep_table_header': self.context_keep_table_header,
+            'parent_context_enabled': self.parent_context_enabled,
+            'parent_context_strategy': self.parent_context_strategy,
+            'parent_context_window_chunks': self.parent_context_window_chunks,
+            'parent_context_same_heading_only': self.parent_context_same_heading_only,
+            'parent_context_page_window': self.parent_context_page_window,
+            'parent_context_max_chars_per_hit': self.parent_context_max_chars_per_hit
         }
 
 # 默认配置实例
