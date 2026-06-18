@@ -31,14 +31,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run financial RAG evaluation.")
     parser.add_argument("--cases", required=True, help="JSONL evaluation case file.")
     parser.add_argument("--retrieval-only", action="store_true", help="Skip answer generation. Context judge can still run with --enable-judge.")
-    parser.add_argument("--retrieval-mode", choices=["basic", "enhanced"], default="enhanced")
+    parser.add_argument("--retrieval-mode", choices=["dense_only", "basic", "enhanced"], default="enhanced")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--candidate-k", type=int, default=None)
     parser.add_argument("--no-rerank", action="store_true")
     parser.add_argument("--enable-judge", action="store_true")
     parser.add_argument("--judge-model", default=None)
     parser.add_argument("--max-cases", type=int, default=None)
-    parser.add_argument("--compare", default=None, help="Comma-separated experiments: basic,enhanced,enhanced_no_rerank.")
+    parser.add_argument(
+        "--compare",
+        default=None,
+        help="Comma-separated experiments: dense_only, basic, enhanced, enhanced_no_rerank, full_rag.",
+    )
     parser.add_argument("--parser-mode", choices=["docling_no_ocr", "docling_ocr"], default=None)
     parser.add_argument("--report-dir", default=str(CODE_ROOT / "eval_reports"))
     parser.add_argument("--no-stream", action="store_true", help="Accepted for CLI symmetry; eval always uses non-streaming.")
@@ -53,6 +57,7 @@ def main() -> None:
         comparison = {}
         for experiment in [item.strip() for item in args.compare.split(",") if item.strip()]:
             mode, rerank_enabled = parse_experiment(experiment)
+            experiment_profile = experiment
             results, summary = run_eval(
                 cases,
                 retrieval_mode=mode,
@@ -63,7 +68,7 @@ def main() -> None:
                 enable_judge=args.enable_judge,
                 judge_model=args.judge_model,
                 parser_mode=args.parser_mode,
-                experiment=experiment,
+                experiment=experiment_profile,
             )
             all_results.extend(results)
             comparison[experiment] = summary
@@ -73,8 +78,13 @@ def main() -> None:
             "cases": str(Path(args.cases)),
             "compare": args.compare,
             "top_k": args.top_k,
+            "candidate_k": args.candidate_k,
             "retrieval_only": args.retrieval_only,
             "comparison": comparison,
+            "experiment_configs": {
+                experiment: eval_config_snapshot(experiment_config(DEFAULT_CONFIG, experiment))
+                for experiment in [item.strip() for item in args.compare.split(",") if item.strip()]
+            },
         }
         summary = aggregate_results(all_results)
         summary["comparison"] = comparison
@@ -90,6 +100,7 @@ def main() -> None:
         return
 
     rerank_enabled = False if args.no_rerank else None
+    single_experiment = args.retrieval_mode if not args.no_rerank else f"{args.retrieval_mode}_no_rerank"
     results, summary = run_eval(
         cases,
         retrieval_mode=args.retrieval_mode,
@@ -100,7 +111,7 @@ def main() -> None:
         enable_judge=args.enable_judge,
         judge_model=args.judge_model,
         parser_mode=args.parser_mode,
-        experiment=args.retrieval_mode if not args.no_rerank else f"{args.retrieval_mode}_no_rerank",
+        experiment=single_experiment,
     )
     print_experiment_summary("eval", summary)
     config_snapshot = {
@@ -111,6 +122,7 @@ def main() -> None:
         "rerank_enabled": not args.no_rerank,
         "retrieval_only": args.retrieval_only,
         "enable_judge": args.enable_judge,
+        "effective_config": eval_config_snapshot(experiment_config(DEFAULT_CONFIG, single_experiment)),
     }
     json_path, md_path = write_reports(results, summary, config_snapshot, Path(args.report_dir))
     print(f"JSON report: {json_path}")
@@ -129,7 +141,7 @@ def run_eval(
     parser_mode: Optional[str],
     experiment: str,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    config = DEFAULT_CONFIG
+    config = experiment_config(DEFAULT_CONFIG, experiment)
     if candidate_k is not None:
         config = replace(config, retrieval_candidate_k=candidate_k)
     judge = None
@@ -229,6 +241,8 @@ def run_eval(
 
 
 def retrieve_docs(rag_system: RecipeRAGSystem, question: str, top_k: int):
+    if rag_system.config.retrieval_mode == "dense_only":
+        return rag_system.retrieval_module.dense_search(question, top_k=top_k)
     if rag_system.config.retrieval_mode == "basic":
         return rag_system.retrieval_module.hybrid_search(question, top_k=top_k)
     return rag_system.retrieval_module.enhanced_search(question, top_k=top_k)
@@ -248,13 +262,78 @@ def load_cases(path: Path) -> List[Dict[str, Any]]:
 
 
 def parse_experiment(experiment: str) -> Tuple[str, Optional[bool]]:
+    if experiment == "dense_only":
+        return "dense_only", False
     if experiment == "basic":
         return "basic", None
     if experiment == "enhanced":
         return "enhanced", None
     if experiment == "enhanced_no_rerank":
         return "enhanced", False
+    if experiment == "full_rag":
+        return "enhanced", True
     raise ValueError(f"Unknown experiment: {experiment}")
+
+
+def experiment_config(base_config: RAGConfig, experiment: str) -> RAGConfig:
+    if experiment in {"dense_only", "dense_only_no_rerank"}:
+        return replace(
+            base_config,
+            retrieval_mode="dense_only",
+            query_expansion_enabled=False,
+            noise_filter_enabled=False,
+            metadata_boost_enabled=False,
+            rerank_enabled=False,
+            context_assembly_enabled=False,
+            context_dedup_enabled=False,
+            context_near_dedup_enabled=False,
+            context_noise_filter_enabled=False,
+            context_adjacent_merge_enabled=False,
+            context_compression_enabled=False,
+        )
+    if experiment == "full_rag":
+        return replace(
+            base_config,
+            retrieval_mode="enhanced",
+            query_expansion_enabled=True,
+            noise_filter_enabled=True,
+            metadata_boost_enabled=True,
+            rerank_enabled=True,
+            context_assembly_enabled=True,
+            context_dedup_enabled=True,
+            context_near_dedup_enabled=True,
+            context_noise_filter_enabled=True,
+            context_adjacent_merge_enabled=True,
+            context_compression_enabled=True,
+        )
+    if experiment == "basic_no_rerank":
+        return replace(base_config, retrieval_mode="basic", rerank_enabled=False)
+    return replace(base_config, retrieval_mode="enhanced" if experiment == "enhanced_no_rerank" else experiment)
+
+
+def eval_config_snapshot(config: RAGConfig) -> Dict[str, Any]:
+    return {
+        "retrieval_mode": config.retrieval_mode,
+        "query_expansion_enabled": config.query_expansion_enabled,
+        "noise_filter_enabled": config.noise_filter_enabled,
+        "metadata_boost_enabled": config.metadata_boost_enabled,
+        "retrieval_dense_k": config.retrieval_dense_k,
+        "retrieval_bm25_k": config.retrieval_bm25_k,
+        "retrieval_candidate_k": config.retrieval_candidate_k,
+        "retrieval_final_k": config.retrieval_final_k,
+        "rerank_enabled": config.rerank_enabled,
+        "context_assembly_enabled": config.context_assembly_enabled,
+        "context_dedup_enabled": config.context_dedup_enabled,
+        "context_near_dedup_enabled": config.context_near_dedup_enabled,
+        "context_noise_filter_enabled": config.context_noise_filter_enabled,
+        "context_adjacent_merge_enabled": config.context_adjacent_merge_enabled,
+        "context_compression_enabled": config.context_compression_enabled,
+        "context_top_n": config.context_top_n,
+        "chunk_strategy": config.chunk_strategy,
+        "embedding_provider": config.embedding_provider,
+        "embedding_model": config.embedding_model,
+        "qdrant_collection_name": config.qdrant_collection_name,
+    }
 
 
 def debug_counts(debug: Dict[str, Any]) -> Dict[str, int]:

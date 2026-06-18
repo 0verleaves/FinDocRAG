@@ -37,7 +37,8 @@ def _markdown_report(
         "## Summary",
         "",
         f"- Cases: {summary.get('case_count', 0)}",
-        f"- Retrieval mode: {config_snapshot.get('retrieval_mode')}",
+        f"- Retrieval mode: {config_snapshot.get('retrieval_mode') or 'compare'}",
+        f"- Compare: {config_snapshot.get('compare') or 'n/a'}",
         f"- Top K: {config_snapshot.get('top_k')}",
         f"- Rerank enabled: {config_snapshot.get('rerank_enabled')}",
         "",
@@ -45,16 +46,28 @@ def _markdown_report(
         "| --- | ---: |",
     ]
     for key in sorted(summary):
-        if key == "case_count":
+        if key in {"case_count", "comparison"}:
+            continue
+        if isinstance(summary[key], (dict, list)):
             continue
         lines.append(f"| `{key}` | {_format_value(summary[key])} |")
+
+    comparison_lines = _comparison_lines(summary.get("comparison"))
+    if comparison_lines:
+        lines.extend(["", "## Comparison", ""])
+        lines.extend(comparison_lines)
+
+    experiment_config_lines = _experiment_config_lines(config_snapshot)
+    if experiment_config_lines:
+        lines.extend(["", "## Experiment Configs", ""])
+        lines.extend(experiment_config_lines)
 
     lines.extend([
         "",
         "## Case Results",
         "",
-        "| ID | Hit@K | Precision@K | Recall@K | Context Precision | Context Recall | MRR@K | NDCG@K | Claim Recall | Numeric Acc | Citation Acc | Abstention | Total ms |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Experiment | ID | Hit@K | Precision@K | Recall@K | Context Precision | Context Recall | MRR@K | NDCG@K | Claim Recall | Numeric Acc | Citation Acc | Abstention | Total ms |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     for result in results:
         metrics = result.get("metrics", {})
@@ -62,7 +75,8 @@ def _markdown_report(
         generation = metrics.get("generation", {})
         system = metrics.get("system", {})
         lines.append(
-            "| {id} | {hit} | {precision} | {recall} | {context_precision} | {context_recall} | {mrr} | {ndcg} | {claim} | {num} | {cite} | {abstain} | {total} |".format(
+            "| {experiment} | {id} | {hit} | {precision} | {recall} | {context_precision} | {context_recall} | {mrr} | {ndcg} | {claim} | {num} | {cite} | {abstain} | {total} |".format(
+                experiment=result.get("experiment"),
                 id=result.get("id"),
                 hit=_format_value(retrieval.get("hit_rate_at_k")),
                 precision=_format_value(retrieval.get("precision_at_k")),
@@ -149,7 +163,68 @@ def _failure_lines(results: List[Dict[str, Any]]) -> List[str]:
         if missing:
             reasons.append(f"missing expected sources {missing}")
         if reasons:
-            lines.append(f"- `{result.get('id')}`: {', '.join(reasons)}")
+            lines.append(f"- `{result.get('experiment')}/{result.get('id')}`: {', '.join(reasons)}")
+    return lines
+
+
+def _experiment_config_lines(config_snapshot: Dict[str, Any]) -> List[str]:
+    experiment_configs = config_snapshot.get("experiment_configs")
+    if not experiment_configs and config_snapshot.get("effective_config"):
+        experiment_configs = {"eval": config_snapshot.get("effective_config")}
+    if not experiment_configs:
+        return []
+
+    lines = [
+        "| Experiment | Retrieval | Query Rewrite | BM25 | Rerank | Context Assembly | Chunk Strategy |",
+        "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for experiment, config in experiment_configs.items():
+        lines.append(
+            "| {experiment} | {retrieval} | {rewrite} | {bm25} | {rerank} | {context} | {chunk} |".format(
+                experiment=experiment,
+                retrieval=config.get("retrieval_mode"),
+                rewrite=config.get("query_expansion_enabled"),
+                bm25=config.get("retrieval_bm25_k") if config.get("retrieval_mode") != "dense_only" else 0,
+                rerank=config.get("rerank_enabled"),
+                context=config.get("context_assembly_enabled"),
+                chunk=config.get("chunk_strategy"),
+            )
+        )
+    return lines
+
+
+def _comparison_lines(comparison: Any) -> List[str]:
+    if not isinstance(comparison, dict) or not comparison:
+        return []
+
+    metric_names = [
+        "retrieval.hit_rate_at_k",
+        "retrieval.precision_at_k",
+        "retrieval.recall_at_k",
+        "retrieval.mrr_at_k",
+        "retrieval.ndcg_at_k",
+        "generation.claim_recall",
+        "generation.numeric_accuracy",
+        "generation.citation_attribution_accuracy",
+        "generation.abstention_accuracy",
+        "system.retrieval_latency_ms",
+        "system.total_latency_ms",
+        "system.embedding_api_calls",
+        "system.rerank_api_calls",
+        "system.rewrite_query_count",
+        "system.context_final_chars",
+    ]
+    experiments = list(comparison.keys())
+    lines = [
+        "| Metric | " + " | ".join(experiments) + " |",
+        "| --- | " + " | ".join("---:" for _ in experiments) + " |",
+    ]
+    for metric_name in metric_names:
+        values = [
+            _format_value((comparison.get(experiment) or {}).get(metric_name))
+            for experiment in experiments
+        ]
+        lines.append(f"| `{metric_name}` | " + " | ".join(values) + " |")
     return lines
 
 

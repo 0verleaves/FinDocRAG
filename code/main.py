@@ -222,7 +222,9 @@ class RecipeRAGSystem:
                 if self.config.retrieval_mode == "enhanced"
                 else self.config.answer_top_k
             )
-        if self.config.retrieval_mode == "basic":
+        if self.config.retrieval_mode == "dense_only":
+            relevant_chunks = self.retrieval_module.dense_search(question, top_k=top_k)
+        elif self.config.retrieval_mode == "basic":
             relevant_chunks = self.retrieval_module.hybrid_search(question, top_k=top_k)
         else:
             relevant_chunks = self.retrieval_module.enhanced_search(question, top_k=top_k)

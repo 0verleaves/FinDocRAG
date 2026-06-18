@@ -85,6 +85,24 @@ class RetrievalOptimizationModule:
         }
         return reranked
 
+    def dense_search(self, query: str, top_k: int = 5) -> List[Document]:
+        docs = self.vectorstore.similarity_search(query, k=top_k)
+        for rank, doc in enumerate(docs, 1):
+            doc.metadata["retrieval_sources"] = [f"dense:rank{rank}"]
+        self.last_debug = {
+            "mode": "dense_only",
+            "rerank_enabled": False,
+            "expanded_queries": [query],
+            "query_plan": {"original_query": query, "expanded_queries": [query]},
+            "dense_candidates": docs,
+            "bm25_candidates": [],
+            "rrf_candidates": [],
+            "filtered_candidates": [],
+            "rerank_candidates": [],
+            "final_docs": docs,
+        }
+        return docs
+
     def enhanced_search(self, query: str, top_k: int = 8) -> List[Document]:
         expansion = expand_financial_query(query, enabled=self.query_expansion_enabled)
         dense_groups = []
