@@ -16,6 +16,9 @@ class ChunkQualityConfig:
     long_chars: int = 2500
     split_target_chars: int = 1000
     split_overlap_chars: int = 150
+    tiny_standalone_enabled: bool = False
+    tiny_keep_if_financial: bool = False
+    tiny_attach_to_neighbor: bool = True
 
 
 @dataclass
@@ -23,6 +26,11 @@ class ChunkQualityStats:
     raw_chunk_count: int = 0
     final_chunk_count: int = 0
     boilerplate_dropped: int = 0
+    tiny_chunks_seen: int = 0
+    tiny_chunks_dropped: int = 0
+    tiny_chunks_attached_to_metadata: int = 0
+    tiny_chunks_merged_into_content: int = 0
+    standalone_tiny_chunks: int = 0
     short_chunks_merged: int = 0
     title_chunks_merged: int = 0
     long_chunks_split: int = 0
@@ -37,6 +45,11 @@ class ChunkQualityStats:
             "raw_chunk_count": self.raw_chunk_count,
             "final_chunk_count": self.final_chunk_count,
             "boilerplate_dropped": self.boilerplate_dropped,
+            "tiny_chunks_seen": self.tiny_chunks_seen,
+            "tiny_chunks_dropped": self.tiny_chunks_dropped,
+            "tiny_chunks_attached_to_metadata": self.tiny_chunks_attached_to_metadata,
+            "tiny_chunks_merged_into_content": self.tiny_chunks_merged_into_content,
+            "standalone_tiny_chunks": self.standalone_tiny_chunks,
             "short_chunks_merged": self.short_chunks_merged,
             "title_chunks_merged": self.title_chunks_merged,
             "long_chunks_split": self.long_chunks_split,
@@ -66,11 +79,14 @@ class ChunkQualityProcessor:
         r"report[@＠]wind",
         r"www\.",
         r"^\s*\d+\s*/\s*\d+\s*$",
+        r"京公[网網]安备",
+        r"ICP备",
         r"^\s*[-—_=]{3,}\s*$",
         r"^\s*无。?\s*$",
         r"^[□☑☒√✓\s]*(?:适用|不适用|是|否)(?:\s*[□☑☒√✓]\s*(?:适用|不适用|是|否))*\s*$",
     ]
     DOT_LEADER_RE = re.compile(r"\.{4,}|…{2,}|·{4,}")
+    SOURCE_NOTE_RE = re.compile(r"^(?:资料|数据|信息)?来源[：:]", re.IGNORECASE)
     YEAR_RE = re.compile(r"(19|20)\d{2}\s*年?")
     NUMBER_RE = re.compile(r"[-+]?\d+(?:\.\d+)?\s*(?:%|％|万元|亿元|元|股|吨|GWh|MW|kW)?")
     TABLE_RE = re.compile(r"(^|\n)\s*\|.+\|\s*(\n|$)")
@@ -108,32 +124,26 @@ class ChunkQualityProcessor:
     def process(self, chunks: List[Document]) -> Tuple[List[Document], ChunkQualityStats]:
         self.stats = ChunkQualityStats(raw_chunk_count=len(chunks))
         annotated = [self._annotate(doc) for doc in chunks]
+        self.stats.tiny_chunks_seen = sum(
+            1 for doc in annotated
+            if doc.metadata.get("chunk_size_bucket") == "tiny"
+        )
         if not self.config.enabled:
             self._finalize_examples(annotated)
             self.stats.final_chunk_count = len(annotated)
             return annotated, self.stats
 
         filtered = []
-        pending_tiny_titles: List[Document] = []
         for doc in annotated:
             metadata = doc.metadata
             if metadata.get("is_boilerplate") and not metadata.get("has_financial_evidence"):
                 self.stats.boilerplate_dropped += 1
+                if metadata.get("chunk_size_bucket") == "tiny":
+                    self.stats.tiny_chunks_dropped += 1
                 continue
-
-            if metadata.get("chunk_size_bucket") == "tiny" and self._is_title_like(doc):
-                pending_tiny_titles.append(doc)
-                self.stats.title_chunks_merged += 1
-                continue
-
-            if pending_tiny_titles:
-                doc = self._attach_titles(doc, pending_tiny_titles)
-                pending_tiny_titles = []
             filtered.append(doc)
 
-        if pending_tiny_titles:
-            filtered.extend(pending_tiny_titles)
-
+        filtered = self._remove_standalone_tiny(filtered)
         merged = self._merge_short_neighbors(filtered)
         split = []
         for doc in merged:
@@ -146,6 +156,7 @@ class ChunkQualityProcessor:
                     continue
             split.append(doc)
 
+        split = self._remove_standalone_tiny(split)
         final_docs = [self._annotate(doc) for doc in split]
         self.stats.final_chunk_count = len(final_docs)
         self._finalize_examples(final_docs)
@@ -203,6 +214,9 @@ class ChunkQualityProcessor:
             return True
         return False
 
+    def _is_source_note(self, doc: Document) -> bool:
+        return bool(self.SOURCE_NOTE_RE.search((doc.page_content or "").strip()))
+
     def _quality_label(self, text: str, metadata: Dict[str, Any]) -> Tuple[str, str]:
         if metadata.get("is_boilerplate"):
             return "boilerplate", "matched_boilerplate_pattern"
@@ -226,10 +240,122 @@ class ChunkQualityProcessor:
             return False
         if doc.metadata.get("headings") and text in doc.metadata.get("headings"):
             return True
+        if len(text) < self.config.tiny_chars and re.search(r"(报告|研究|公告|说明书|招股书|年报)$", text):
+            return True
         return bool(re.match(r"^(第[一二三四五六七八九十0-9]+[章节部分]|[一二三四五六七八九十0-9]+[、.．])", text))
 
-    def _attach_titles(self, doc: Document, titles: Sequence[Document]) -> Document:
+    def _remove_standalone_tiny(self, docs: List[Document]) -> List[Document]:
+        if self.config.tiny_standalone_enabled:
+            return docs
+
+        result: List[Document] = []
+        pending_tiny: List[Document] = []
+
+        for doc in docs:
+            if self._is_tiny_doc(doc):
+                pending_tiny.append(doc)
+                continue
+
+            if pending_tiny:
+                doc = self._attach_tiny_chunks(doc, pending_tiny)
+                pending_tiny = []
+            result.append(doc)
+
+        if pending_tiny:
+            if self.config.tiny_attach_to_neighbor and result:
+                result[-1] = self._attach_tiny_chunks(result[-1], pending_tiny, attach_after=True)
+            else:
+                self.stats.tiny_chunks_dropped += len(pending_tiny)
+
+        return result
+
+    def _is_tiny_doc(self, doc: Document) -> bool:
+        return len(clean_text(doc.page_content or "")) < self.config.tiny_chars
+
+    def _attach_tiny_chunks(
+        self,
+        doc: Document,
+        tiny_chunks: Sequence[Document],
+        attach_after: bool = False,
+    ) -> Document:
         metadata = dict(doc.metadata)
+        text = doc.page_content or ""
+        attached_records = list(metadata.get("attached_tiny_chunks") or [])
+        source_notes = list(metadata.get("attached_source_notes") or [])
+        financial_texts = list(metadata.get("attached_tiny_financial_texts") or [])
+        title_chunks: List[Document] = []
+        content_chunks: List[Document] = []
+
+        for tiny in tiny_chunks:
+            tiny_text = clean_text(tiny.page_content or "")
+            if not tiny_text:
+                self.stats.tiny_chunks_dropped += 1
+                continue
+
+            record = {
+                "chunk_id": tiny.metadata.get("chunk_id"),
+                "text": tiny_text,
+                "page_start": tiny.metadata.get("page_start"),
+                "page_end": tiny.metadata.get("page_end"),
+                "reason": self._tiny_attachment_reason(tiny),
+            }
+            attached_records.append(record)
+
+            if self._is_title_like(tiny):
+                title_chunks.append(tiny)
+                self.stats.title_chunks_merged += 1
+                self.stats.tiny_chunks_attached_to_metadata += 1
+                continue
+
+            if self._is_source_note(tiny):
+                if tiny_text not in source_notes:
+                    source_notes.append(tiny_text)
+                self.stats.tiny_chunks_attached_to_metadata += 1
+                continue
+
+            if tiny.metadata.get("has_financial_evidence") and not self.config.tiny_keep_if_financial:
+                financial_texts.append(tiny_text)
+                content_chunks.append(tiny)
+                self.stats.tiny_chunks_merged_into_content += 1
+                continue
+
+            self.stats.tiny_chunks_attached_to_metadata += 1
+
+        if title_chunks:
+            metadata = self._metadata_with_titles(metadata, title_chunks)
+        if attached_records:
+            metadata["attached_tiny_chunks"] = attached_records
+        if source_notes:
+            metadata["attached_source_notes"] = source_notes
+        if financial_texts:
+            metadata["attached_tiny_financial_texts"] = financial_texts
+        if tiny_chunks:
+            metadata["original_chunk_count"] = metadata.get("original_chunk_count", 1) + len(tiny_chunks)
+            metadata["page_start"] = self._min_present(
+                [metadata.get("page_start")] + [tiny.metadata.get("page_start") for tiny in tiny_chunks]
+            )
+            metadata["page_end"] = self._max_present(
+                [metadata.get("page_end")] + [tiny.metadata.get("page_end") for tiny in tiny_chunks]
+            )
+
+        if content_chunks:
+            tiny_text = "\n".join(tiny.page_content for tiny in content_chunks if tiny.page_content)
+            text = clean_text(f"{text}\n{tiny_text}" if attach_after else f"{tiny_text}\n{text}")
+            return self._refresh_identity(Document(page_content=text, metadata=metadata))
+
+        return Document(page_content=text, metadata=metadata)
+
+    def _tiny_attachment_reason(self, doc: Document) -> str:
+        if self._is_title_like(doc):
+            return "title_like"
+        if self._is_source_note(doc):
+            return "source_note"
+        if doc.metadata.get("has_financial_evidence"):
+            return "financial_evidence"
+        return "metadata_only"
+
+    def _metadata_with_titles(self, metadata: Dict[str, Any], titles: Sequence[Document]) -> Dict[str, Any]:
+        metadata = dict(metadata)
         title_texts = [title.page_content.strip() for title in titles if title.page_content.strip()]
         headings = list(metadata.get("headings") or [])
         for title in title_texts:
@@ -239,6 +365,10 @@ class ChunkQualityProcessor:
         metadata["merged_title_chunks"] = [
             title.metadata.get("chunk_id") for title in titles if title.metadata.get("chunk_id")
         ]
+        return metadata
+
+    def _attach_titles(self, doc: Document, titles: Sequence[Document]) -> Document:
+        metadata = self._metadata_with_titles(doc.metadata, titles)
         metadata["original_chunk_count"] = metadata.get("original_chunk_count", 1) + len(titles)
         return Document(page_content=doc.page_content, metadata=metadata)
 
@@ -430,11 +560,14 @@ class ChunkQualityProcessor:
     def _finalize_examples(self, docs: List[Document]) -> None:
         self.stats.size_buckets = {}
         self.stats.quality_counts = {}
+        self.stats.standalone_tiny_chunks = 0
         for doc in docs:
             bucket = doc.metadata.get("chunk_size_bucket", "unknown")
             quality = doc.metadata.get("chunk_quality", "unknown")
             self.stats.size_buckets[bucket] = self.stats.size_buckets.get(bucket, 0) + 1
             self.stats.quality_counts[quality] = self.stats.quality_counts.get(quality, 0) + 1
+            if bucket == "tiny":
+                self.stats.standalone_tiny_chunks += 1
 
         sorted_docs = sorted(docs, key=lambda item: item.metadata.get("chunk_size", len(item.page_content)))
         self.stats.shortest_examples = [self._example(doc) for doc in sorted_docs[:20]]

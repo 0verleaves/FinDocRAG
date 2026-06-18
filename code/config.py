@@ -26,12 +26,12 @@ class RAGConfig:
     # 模型配置
     parser_name: str = "docling"
     parser_mode: str = "docling_no_ocr"
-    docling_do_table_structure: bool = False
+    docling_do_table_structure: bool = True
     docling_batch_size: int = 1
     docling_queue_max_size: int = 8
     docling_cache_enabled: bool = True
     docling_cache_path: str = str(CODE_ROOT / "docling_cache")
-    chunk_strategy: str = "docling_hybrid_quality_v2"
+    chunk_strategy: str = "docling_hybrid_quality_v4"
     chunk_tokenizer_model: str = "BAAI/bge-m3"
     chunk_max_tokens: int = 1024
     chunk_quality_enabled: bool = True
@@ -40,6 +40,9 @@ class RAGConfig:
     chunk_long_chars: int = 2500
     chunk_split_target_chars: int = 1000
     chunk_split_overlap_chars: int = 150
+    chunk_tiny_standalone_enabled: bool = False
+    chunk_tiny_keep_if_financial: bool = False
+    chunk_tiny_attach_to_neighbor: bool = True
     embedding_provider: str = "siliconflow"
     embedding_model: str = "BAAI/bge-m3"
     embedding_dimension: int = 1024
@@ -124,6 +127,9 @@ class RAGConfig:
             'chunk_long_chars': self.chunk_long_chars,
             'chunk_split_target_chars': self.chunk_split_target_chars,
             'chunk_split_overlap_chars': self.chunk_split_overlap_chars,
+            'chunk_tiny_standalone_enabled': self.chunk_tiny_standalone_enabled,
+            'chunk_tiny_keep_if_financial': self.chunk_tiny_keep_if_financial,
+            'chunk_tiny_attach_to_neighbor': self.chunk_tiny_attach_to_neighbor,
             'embedding_provider': self.embedding_provider,
             'embedding_model': self.embedding_model,
             'embedding_dimension': self.embedding_dimension,

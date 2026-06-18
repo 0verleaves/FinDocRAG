@@ -324,6 +324,11 @@ class RecipeRAGSystem:
         print(f"   质量治理前 chunk 数: {stats['chunk_quality_raw_chunk_count']}")
         print(f"   质量治理后 chunk 数: {stats['chunk_quality_final_chunk_count']}")
         print(f"   噪声 chunk 丢弃数: {stats['chunk_quality_boilerplate_dropped']}")
+        print(f"   Tiny chunk 原始数: {stats['chunk_quality_tiny_chunks_seen']}")
+        print(f"   Tiny chunk 丢弃数: {stats['chunk_quality_tiny_chunks_dropped']}")
+        print(f"   Tiny chunk 并入 metadata 数: {stats['chunk_quality_tiny_chunks_attached_to_metadata']}")
+        print(f"   Tiny chunk 并入正文数: {stats['chunk_quality_tiny_chunks_merged_into_content']}")
+        print(f"   质量治理后独立 tiny chunk 数: {stats['chunk_quality_standalone_tiny_chunks']}")
         print(f"   短 chunk 合并数: {stats['chunk_quality_short_chunks_merged']}")
         print(f"   标题 chunk 并入 headings 数: {stats['chunk_quality_title_chunks_merged']}")
         print(f"   长 chunk 二次切分数: {stats['chunk_quality_long_chunks_split']}")
@@ -366,6 +371,9 @@ class RecipeRAGSystem:
             long_chars=self.config.chunk_long_chars,
             split_target_chars=self.config.chunk_split_target_chars,
             split_overlap_chars=self.config.chunk_split_overlap_chars,
+            tiny_standalone_enabled=self.config.chunk_tiny_standalone_enabled,
+            tiny_keep_if_financial=self.config.chunk_tiny_keep_if_financial,
+            tiny_attach_to_neighbor=self.config.chunk_tiny_attach_to_neighbor,
         )
 
     def _chunk_quality_manifest_config(self) -> dict:
@@ -376,6 +384,9 @@ class RecipeRAGSystem:
             "long_chars": self.config.chunk_long_chars,
             "split_target_chars": self.config.chunk_split_target_chars,
             "split_overlap_chars": self.config.chunk_split_overlap_chars,
+            "tiny_standalone_enabled": self.config.chunk_tiny_standalone_enabled,
+            "tiny_keep_if_financial": self.config.chunk_tiny_keep_if_financial,
+            "tiny_attach_to_neighbor": self.config.chunk_tiny_attach_to_neighbor,
         }
 
     def _create_context_assembly_config(self) -> ContextAssemblyConfig:

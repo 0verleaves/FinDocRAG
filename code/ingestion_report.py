@@ -45,6 +45,9 @@ def main():
             long_chars=DEFAULT_CONFIG.chunk_long_chars,
             split_target_chars=DEFAULT_CONFIG.chunk_split_target_chars,
             split_overlap_chars=DEFAULT_CONFIG.chunk_split_overlap_chars,
+            tiny_standalone_enabled=DEFAULT_CONFIG.chunk_tiny_standalone_enabled,
+            tiny_keep_if_financial=DEFAULT_CONFIG.chunk_tiny_keep_if_financial,
+            tiny_attach_to_neighbor=DEFAULT_CONFIG.chunk_tiny_attach_to_neighbor,
         ),
     )
     data_module.load_documents()
@@ -72,6 +75,11 @@ def main():
     print(f"Raw chunks before quality pass: {stats['chunk_quality_raw_chunk_count']}")
     print(f"Final chunks after quality pass: {stats['chunk_quality_final_chunk_count']}")
     print(f"Boilerplate chunks dropped: {stats['chunk_quality_boilerplate_dropped']}")
+    print(f"Tiny chunks before quality pass: {stats['chunk_quality_tiny_chunks_seen']}")
+    print(f"Tiny chunks dropped: {stats['chunk_quality_tiny_chunks_dropped']}")
+    print(f"Tiny chunks attached to metadata: {stats['chunk_quality_tiny_chunks_attached_to_metadata']}")
+    print(f"Tiny chunks merged into content: {stats['chunk_quality_tiny_chunks_merged_into_content']}")
+    print(f"Standalone tiny chunks after quality pass: {stats['chunk_quality_standalone_tiny_chunks']}")
     print(f"Short chunks merged: {stats['chunk_quality_short_chunks_merged']}")
     print(f"Title chunks merged into headings: {stats['chunk_quality_title_chunks_merged']}")
     print(f"Long chunks split: {stats['chunk_quality_long_chunks_split']}")

@@ -28,7 +28,7 @@ class DataPreparationModule:
     """Load PDFs with Docling and create retrieval chunks."""
 
     SUPPORTED_EXTENSIONS = {".pdf"}
-    CHUNK_STRATEGY = "docling_hybrid_quality_v2"
+    CHUNK_STRATEGY = "docling_hybrid_quality_v4"
 
     def __init__(
         self,
@@ -224,6 +224,11 @@ class DataPreparationModule:
             "chunk_quality_raw_chunk_count": quality_stats.get("raw_chunk_count", 0),
             "chunk_quality_final_chunk_count": quality_stats.get("final_chunk_count", 0),
             "chunk_quality_boilerplate_dropped": quality_stats.get("boilerplate_dropped", 0),
+            "chunk_quality_tiny_chunks_seen": quality_stats.get("tiny_chunks_seen", 0),
+            "chunk_quality_tiny_chunks_dropped": quality_stats.get("tiny_chunks_dropped", 0),
+            "chunk_quality_tiny_chunks_attached_to_metadata": quality_stats.get("tiny_chunks_attached_to_metadata", 0),
+            "chunk_quality_tiny_chunks_merged_into_content": quality_stats.get("tiny_chunks_merged_into_content", 0),
+            "chunk_quality_standalone_tiny_chunks": quality_stats.get("standalone_tiny_chunks", 0),
             "chunk_quality_short_chunks_merged": quality_stats.get("short_chunks_merged", 0),
             "chunk_quality_title_chunks_merged": quality_stats.get("title_chunks_merged", 0),
             "chunk_quality_long_chunks_split": quality_stats.get("long_chunks_split", 0),
@@ -577,6 +582,9 @@ class DataPreparationModule:
             "has_financial_evidence",
             "is_table_like",
             "is_boilerplate",
+            "attached_tiny_chunks",
+            "attached_source_notes",
+            "attached_tiny_financial_texts",
             "merged_from_chunk_ids",
             "merged_title_chunks",
             "original_chunk_count",
@@ -594,6 +602,11 @@ class DataPreparationModule:
         self.chunk_quality_stats.raw_chunk_count += stats.raw_chunk_count
         self.chunk_quality_stats.final_chunk_count += stats.final_chunk_count
         self.chunk_quality_stats.boilerplate_dropped += stats.boilerplate_dropped
+        self.chunk_quality_stats.tiny_chunks_seen += stats.tiny_chunks_seen
+        self.chunk_quality_stats.tiny_chunks_dropped += stats.tiny_chunks_dropped
+        self.chunk_quality_stats.tiny_chunks_attached_to_metadata += stats.tiny_chunks_attached_to_metadata
+        self.chunk_quality_stats.tiny_chunks_merged_into_content += stats.tiny_chunks_merged_into_content
+        self.chunk_quality_stats.standalone_tiny_chunks += stats.standalone_tiny_chunks
         self.chunk_quality_stats.short_chunks_merged += stats.short_chunks_merged
         self.chunk_quality_stats.title_chunks_merged += stats.title_chunks_merged
         self.chunk_quality_stats.long_chunks_split += stats.long_chunks_split
