@@ -7,3 +7,4 @@ index_manifests/
 code/qdrant_storage/
 code/index_manifests/
 code/eval/judge_cache/
+code/eval_checkpoints/
