@@ -1,11 +1,26 @@
+# Local project data
 /data
-/docs
+
+# Local instructions / private notes
 AGENTS.md
+
+# Python cache
 __pycache__/
-qdrant_storage/
-index_manifests/
+
+# API keys
+code/api_key.txt
+code/deepseek_api_key.txt
+code/siliconflow_api_key.txt
+
+# Vector indexes and caches
 code/qdrant_storage/
 code/index_manifests/
+code/docling_cache/
+code/vector_index_pdf
+
+# Runtime reports and checkpoints
+code/ingestion_reports/
+code/retrieval_eval_results/
+code/eval_reports/
 code/eval/judge_cache/
 code/eval_checkpoints/
-code/deepseek_api_key.txt
