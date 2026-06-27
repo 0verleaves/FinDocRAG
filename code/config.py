@@ -52,7 +52,13 @@ class RAGConfig:
     embedding_timeout_seconds: int = 120
     embedding_max_retries: int = 3
     embedding_retry_backoff_seconds: float = 2.0
+    llm_provider: str = "moonshot"
     llm_model: str = "kimi-k2.5"
+    llm_base_url: str = "https://api.moonshot.cn/v1"
+    llm_api_key_file: str = str(CODE_ROOT / "api_key.txt")
+    llm_timeout_seconds: int = 120
+    llm_max_retries: int = 3
+    llm_thinking_enabled: bool = False
 
     # 检索配置
     answer_top_k: int = 5
@@ -139,7 +145,13 @@ class RAGConfig:
             'embedding_timeout_seconds': self.embedding_timeout_seconds,
             'embedding_max_retries': self.embedding_max_retries,
             'embedding_retry_backoff_seconds': self.embedding_retry_backoff_seconds,
+            'llm_provider': self.llm_provider,
             'llm_model': self.llm_model,
+            'llm_base_url': self.llm_base_url,
+            'llm_api_key_file': self.llm_api_key_file,
+            'llm_timeout_seconds': self.llm_timeout_seconds,
+            'llm_max_retries': self.llm_max_retries,
+            'llm_thinking_enabled': self.llm_thinking_enabled,
             'answer_top_k': self.answer_top_k,
             'retrieval_dense_k': self.retrieval_dense_k,
             'retrieval_bm25_k': self.retrieval_bm25_k,

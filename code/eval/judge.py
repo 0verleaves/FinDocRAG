@@ -9,7 +9,14 @@ from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from rag_modules.generation_integration import KimiChat, load_moonshot_api_key
+from rag_modules.generation_integration import (
+    API_KEY_FILE,
+    DEEPSEEK_API_KEY_FILE,
+    DeepSeekChat,
+    KimiChat,
+    load_deepseek_api_key,
+    load_llm_api_key,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -66,21 +73,53 @@ JSON 格式：
 class LLMJudge:
     def __init__(
         self,
+        provider: str = "moonshot",
         model_name: str = "kimi-k2.5",
+        base_url: str = "https://api.moonshot.cn/v1",
+        api_key_file: Optional[str] = None,
+        thinking_enabled: bool = False,
+        timeout_seconds: int = 120,
+        max_retries: int = 3,
         max_tokens: int = 1024,
         cache_dir: Optional[Path] = None,
     ):
-        api_key = load_moonshot_api_key()
-        if not api_key:
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写。")
+        self.provider = provider
         self.model_name = model_name
         self.cache_dir = cache_dir or Path(__file__).resolve().parent / "judge_cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.llm = KimiChat(
-            model=model_name,
-            max_tokens=max_tokens,
-            moonshot_api_key=api_key,
-        )
+        if provider == "moonshot":
+            api_key = load_llm_api_key("moonshot", Path(api_key_file or API_KEY_FILE))
+            if not api_key:
+                raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写。")
+            self.llm = KimiChat(
+                model=model_name,
+                max_tokens=max_tokens,
+                moonshot_api_key=api_key,
+                base_url=base_url,
+                timeout=timeout_seconds,
+                max_retries=max_retries,
+            )
+        elif provider == "deepseek":
+            api_key = load_deepseek_api_key(api_key_file or str(DEEPSEEK_API_KEY_FILE))
+            if not api_key:
+                raise ValueError("请设置 DEEPSEEK_API_KEY 环境变量，或在 code/deepseek_api_key.txt 中填写。")
+            self.llm = DeepSeekChat(
+                model=model_name,
+                max_tokens=max_tokens,
+                api_key=api_key,
+                base_url=base_url,
+                timeout=timeout_seconds,
+                max_retries=max_retries,
+                model_kwargs={
+                    "extra_body": {
+                        "thinking": {
+                            "type": "enabled" if thinking_enabled else "disabled"
+                        }
+                    }
+                },
+            )
+        else:
+            raise ValueError(f"Unsupported judge provider: {provider}")
         self.answer_prompt = ChatPromptTemplate.from_messages([
             ("system", JUDGE_PROMPT),
             (
@@ -136,6 +175,7 @@ class LLMJudge:
         normalized.update({
             "raw": raw,
             "judge_model": self.model_name,
+            "judge_provider": self.provider,
             "prompt_version": CONTEXT_JUDGE_PROMPT_VERSION,
             "cache_hit": False,
         })
@@ -157,6 +197,7 @@ class LLMJudge:
             })
         key_payload = {
             "prompt_version": CONTEXT_JUDGE_PROMPT_VERSION,
+            "judge_provider": self.provider,
             "judge_model": self.model_name,
             "case_id": case.get("id"),
             "question": case.get("question"),
@@ -193,10 +234,27 @@ class SkippedJudge:
         }
 
 
-def create_judge(enabled: bool, model_name: str = "kimi-k2.5"):
+def create_judge(
+    enabled: bool,
+    provider: str = "moonshot",
+    model_name: str = "kimi-k2.5",
+    base_url: str = "https://api.moonshot.cn/v1",
+    api_key_file: Optional[str] = None,
+    thinking_enabled: bool = False,
+    timeout_seconds: int = 120,
+    max_retries: int = 3,
+):
     if not enabled:
         return SkippedJudge()
-    return LLMJudge(model_name=model_name)
+    return LLMJudge(
+        provider=provider,
+        model_name=model_name,
+        base_url=base_url,
+        api_key_file=api_key_file,
+        thinking_enabled=thinking_enabled,
+        timeout_seconds=timeout_seconds,
+        max_retries=max_retries,
+    )
 
 
 def _compact_context(docs: List[Document], max_chars: int = 6000) -> str:

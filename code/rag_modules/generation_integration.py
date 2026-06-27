@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from langchain_community.chat_models.moonshot import MoonshotChat
+from langchain_community.chat_models.openai import ChatOpenAI
 from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -18,6 +19,7 @@ from .context_assembly import ContextAssemblyConfig, ContextAssemblyModule
 logger = logging.getLogger(__name__)
 
 API_KEY_FILE = Path(__file__).resolve().parents[1] / "api_key.txt"
+DEEPSEEK_API_KEY_FILE = Path(__file__).resolve().parents[1] / "deepseek_api_key.txt"
 KIMI_FIXED_PARAMS = {
     "temperature",
     "top_p",
@@ -25,6 +27,7 @@ KIMI_FIXED_PARAMS = {
     "presence_penalty",
     "frequency_penalty",
 }
+DEEPSEEK_FIXED_PARAMS = {"temperature"}
 
 
 FINANCIAL_RAG_PROMPT = """你是一名严谨的金融长文档 RAG 问答助手，面向金融研报、上市公司公告、招股说明书、年报、政策文件、财经资讯等文档。
@@ -61,18 +64,33 @@ FINANCIAL_RAG_PROMPT = """你是一名严谨的金融长文档 RAG 问答助手�
 
 def load_moonshot_api_key() -> str:
     """Read MOONSHOT_API_KEY from environment or local ignored key file."""
-    api_key = os.getenv("MOONSHOT_API_KEY")
-    if api_key:
-        return api_key.strip()
+    return load_llm_api_key("moonshot", API_KEY_FILE)
 
-    if not API_KEY_FILE.exists():
+
+def load_deepseek_api_key(api_key_file: Optional[str] = None) -> str:
+    """Read DEEPSEEK_API_KEY from environment or local ignored key file."""
+    return load_llm_api_key("deepseek", Path(api_key_file) if api_key_file else DEEPSEEK_API_KEY_FILE)
+
+
+def load_llm_api_key(provider: str, api_key_file: Path) -> str:
+    env_names = {
+        "moonshot": "MOONSHOT_API_KEY",
+        "deepseek": "DEEPSEEK_API_KEY",
+    }
+    env_name = env_names.get(provider)
+    if env_name:
+        api_key = os.getenv(env_name)
+        if api_key:
+            return api_key.strip()
+
+    if not api_key_file.exists():
         return ""
 
-    content = API_KEY_FILE.read_text(encoding="utf-8").strip()
+    content = api_key_file.read_text(encoding="utf-8").strip()
     if not content or "请在这里填写" in content:
         return ""
 
-    if content.startswith("MOONSHOT_API_KEY="):
+    if env_name and content.startswith(f"{env_name}="):
         return content.split("=", 1)[1].strip().strip('"').strip("'")
 
     return content
@@ -92,17 +110,43 @@ class KimiChat(MoonshotChat):
         return params
 
 
+class DeepSeekChat(ChatOpenAI):
+    """OpenAI-compatible DeepSeek chat wrapper with optional thinking control."""
+
+    @property
+    def _default_params(self) -> Dict[str, Any]:
+        params = super()._default_params
+        for param_name in DEEPSEEK_FIXED_PARAMS:
+            params.pop(param_name, None)
+        extra_body = dict(params.get("extra_body") or {})
+        extra_body.setdefault("thinking", {"type": "disabled"})
+        params["extra_body"] = extra_body
+        return params
+
+
 class GenerationIntegrationModule:
     """Generate grounded answers from retrieved financial document chunks."""
 
     def __init__(
         self,
+        provider: str = "moonshot",
         model_name: str = "kimi-k2.5",
+        base_url: str = "https://api.moonshot.cn/v1",
+        api_key_file: Optional[str] = None,
+        timeout_seconds: int = 120,
+        max_retries: int = 3,
+        thinking_enabled: bool = False,
         max_tokens: int = 2048,
         context_max_chars: int = 8000,
         context_assembly_config: Optional[ContextAssemblyConfig] = None,
     ):
+        self.provider = provider
         self.model_name = model_name
+        self.base_url = base_url
+        self.api_key_file = api_key_file
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+        self.thinking_enabled = thinking_enabled
         self.max_tokens = max_tokens
         self.context_max_chars = context_max_chars
         self.context_assembler = ContextAssemblyModule(
@@ -115,17 +159,46 @@ class GenerationIntegrationModule:
         self.setup_llm()
 
     def setup_llm(self) -> None:
-        logger.info("正在初始化LLM: %s", self.model_name)
-
-        api_key = load_moonshot_api_key()
-        if not api_key:
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写。")
-
-        self.llm = KimiChat(
-            model=self.model_name,
-            max_tokens=self.max_tokens,
-            moonshot_api_key=api_key,
+        logger.info(
+            "正在初始化LLM: provider=%s model=%s base_url=%s",
+            self.provider,
+            self.model_name,
+            self.base_url,
         )
+
+        if self.provider == "moonshot":
+            api_key = load_llm_api_key("moonshot", Path(self.api_key_file or API_KEY_FILE))
+            if not api_key:
+                raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写。")
+            self.llm = KimiChat(
+                model=self.model_name,
+                max_tokens=self.max_tokens,
+                moonshot_api_key=api_key,
+                base_url=self.base_url,
+                timeout=self.timeout_seconds,
+                max_retries=self.max_retries,
+            )
+        elif self.provider == "deepseek":
+            api_key = load_deepseek_api_key(self.api_key_file)
+            if not api_key:
+                raise ValueError("请设置 DEEPSEEK_API_KEY 环境变量，或在 code/deepseek_api_key.txt 中填写。")
+            self.llm = DeepSeekChat(
+                model=self.model_name,
+                max_tokens=self.max_tokens,
+                api_key=api_key,
+                base_url=self.base_url,
+                timeout=self.timeout_seconds,
+                max_retries=self.max_retries,
+                model_kwargs={
+                    "extra_body": {
+                        "thinking": {
+                            "type": "enabled" if self.thinking_enabled else "disabled"
+                        }
+                    }
+                },
+            )
+        else:
+            raise ValueError(f"Unsupported LLM provider: {self.provider}")
         logger.info("LLM初始化完成")
 
     def generate_answer(

@@ -46,6 +46,7 @@ def main() -> None:
     parser.add_argument("--no-rerank", action="store_true")
     parser.add_argument("--enable-judge", action="store_true")
     parser.add_argument("--judge-model", default=None)
+    parser.add_argument("--judge-provider", choices=["moonshot", "deepseek"], default=None)
     parser.add_argument("--max-cases", type=int, default=None)
     parser.add_argument(
         "--compare",
@@ -53,6 +54,11 @@ def main() -> None:
         help="Comma-separated experiments: dense_only, basic, enhanced, enhanced_no_rerank, full_rag.",
     )
     parser.add_argument("--parser-mode", choices=["docling_no_ocr", "docling_ocr"], default=None)
+    parser.add_argument("--llm-provider", choices=["moonshot", "deepseek"], default=None)
+    parser.add_argument("--llm-model", default=None)
+    parser.add_argument("--llm-base-url", default=None)
+    parser.add_argument("--llm-api-key-file", default=None)
+    parser.add_argument("--llm-thinking", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--report-dir", default=str(CODE_ROOT / "eval_reports"))
     parser.add_argument("--checkpoint-dir", default=str(CODE_ROOT / "eval_checkpoints"))
     parser.add_argument("--run-id", default=None, help="Stable run id for checkpoint/resume.")
@@ -76,8 +82,9 @@ def main() -> None:
     experiments = [args.retrieval_mode if not args.no_rerank else f"{args.retrieval_mode}_no_rerank"]
     if args.compare:
         experiments = [item.strip() for item in args.compare.split(",") if item.strip()]
-    config_snapshot = build_config_snapshot(args, experiments, run_id)
-    config_hash = stable_hash(build_checkpoint_config(args, experiments, all_cases))
+    base_config = build_eval_base_config(args)
+    config_snapshot = build_config_snapshot(args, experiments, run_id, base_config)
+    config_hash = stable_hash(build_checkpoint_config(args, experiments, all_cases, base_config))
     checkpoint = CheckpointStore(
         Path(args.checkpoint_dir),
         run_id,
@@ -107,8 +114,10 @@ def main() -> None:
                     retrieval_only=args.retrieval_only,
                     enable_judge=args.enable_judge,
                     judge_model=args.judge_model,
+                    judge_provider=args.judge_provider,
                     parser_mode=args.parser_mode,
                     experiment=experiment_profile,
+                    base_config=base_config,
                     checkpoint=checkpoint,
                     existing_by_key=existing_by_key,
                     continue_on_error=args.continue_on_error,
@@ -147,8 +156,10 @@ def main() -> None:
             retrieval_only=args.retrieval_only,
             enable_judge=args.enable_judge,
             judge_model=args.judge_model,
+            judge_provider=args.judge_provider,
             parser_mode=args.parser_mode,
             experiment=single_experiment,
+            base_config=base_config,
             checkpoint=checkpoint,
             existing_by_key=existing_by_key,
             continue_on_error=args.continue_on_error,
@@ -225,7 +236,57 @@ def report_status(stats: Dict[str, Any]) -> str:
     return "complete"
 
 
-def build_config_snapshot(args: argparse.Namespace, experiments: List[str], run_id: str) -> Dict[str, Any]:
+def build_eval_base_config(args: argparse.Namespace) -> RAGConfig:
+    updates = {}
+    if args.llm_provider:
+        updates["llm_provider"] = args.llm_provider
+        if args.llm_provider == "deepseek" and args.llm_model is None:
+            updates["llm_model"] = "deepseek-v4-flash"
+        if args.llm_provider == "deepseek" and args.llm_base_url is None:
+            updates["llm_base_url"] = "https://api.deepseek.com"
+        if args.llm_provider == "deepseek" and args.llm_api_key_file is None:
+            updates["llm_api_key_file"] = str(CODE_ROOT / "deepseek_api_key.txt")
+    if args.llm_model:
+        updates["llm_model"] = args.llm_model
+    if args.llm_base_url:
+        updates["llm_base_url"] = args.llm_base_url
+    if args.llm_api_key_file:
+        updates["llm_api_key_file"] = args.llm_api_key_file
+    if args.llm_thinking is not None:
+        updates["llm_thinking_enabled"] = args.llm_thinking
+    return replace(DEFAULT_CONFIG, **updates) if updates else DEFAULT_CONFIG
+
+
+def resolve_judge_config(provider: str, model_name: str, config: RAGConfig) -> Dict[str, Any]:
+    if provider == "moonshot":
+        return {
+            "provider": "moonshot",
+            "model_name": model_name if model_name != "deepseek-v4-flash" else DEFAULT_CONFIG.llm_model,
+            "base_url": "https://api.moonshot.cn/v1",
+            "api_key_file": str(CODE_ROOT / "api_key.txt"),
+            "thinking_enabled": False,
+            "timeout_seconds": config.llm_timeout_seconds,
+            "max_retries": config.llm_max_retries,
+        }
+    if provider == "deepseek":
+        return {
+            "provider": "deepseek",
+            "model_name": model_name if model_name != DEFAULT_CONFIG.llm_model else "deepseek-v4-flash",
+            "base_url": "https://api.deepseek.com",
+            "api_key_file": str(CODE_ROOT / "deepseek_api_key.txt"),
+            "thinking_enabled": config.llm_thinking_enabled,
+            "timeout_seconds": config.llm_timeout_seconds,
+            "max_retries": config.llm_max_retries,
+        }
+    raise ValueError(f"Unsupported judge provider: {provider}")
+
+
+def build_config_snapshot(
+    args: argparse.Namespace,
+    experiments: List[str],
+    run_id: str,
+    base_config: RAGConfig,
+) -> Dict[str, Any]:
     config_snapshot = {
         "run_id": run_id,
         "report_status": "complete",
@@ -237,13 +298,18 @@ def build_config_snapshot(args: argparse.Namespace, experiments: List[str], run_
         "retrieval_only": args.retrieval_only,
         "enable_judge": args.enable_judge,
         "judge_model": args.judge_model,
+        "judge_provider": args.judge_provider or base_config.llm_provider,
+        "llm_provider": base_config.llm_provider,
+        "llm_model": base_config.llm_model,
+        "llm_base_url": base_config.llm_base_url,
+        "llm_thinking_enabled": base_config.llm_thinking_enabled,
         "max_cases": args.max_cases,
         "case_start": args.case_start,
         "case_end": args.case_end,
         "case_ids": args.case_ids,
         "checkpoint_dir": args.checkpoint_dir,
         "experiment_configs": {
-            experiment: eval_config_snapshot(experiment_config(DEFAULT_CONFIG, experiment))
+            experiment: eval_config_snapshot(experiment_config(base_config, experiment))
             for experiment in experiments
         },
     }
@@ -259,6 +325,7 @@ def build_checkpoint_config(
     args: argparse.Namespace,
     experiments: List[str],
     all_cases: List[Dict[str, Any]],
+    base_config: RAGConfig,
 ) -> Dict[str, Any]:
     return {
         "cases": str(Path(args.cases)),
@@ -270,10 +337,15 @@ def build_checkpoint_config(
         "retrieval_only": args.retrieval_only,
         "enable_judge": args.enable_judge,
         "judge_model": args.judge_model,
+        "judge_provider": args.judge_provider or base_config.llm_provider,
+        "llm_provider": base_config.llm_provider,
+        "llm_model": base_config.llm_model,
+        "llm_base_url": base_config.llm_base_url,
+        "llm_thinking_enabled": base_config.llm_thinking_enabled,
         "no_rerank": args.no_rerank,
         "parser_mode": args.parser_mode,
         "experiment_configs": {
-            experiment: eval_config_snapshot(experiment_config(DEFAULT_CONFIG, experiment))
+            experiment: eval_config_snapshot(experiment_config(base_config, experiment))
             for experiment in experiments
         },
     }
@@ -307,8 +379,10 @@ def run_eval(
     retrieval_only: bool,
     enable_judge: bool,
     judge_model: Optional[str],
+    judge_provider: Optional[str],
     parser_mode: Optional[str],
     experiment: str,
+    base_config: RAGConfig,
     checkpoint: CheckpointStore,
     existing_by_key: Dict[Tuple[str, str], Dict[str, Any]],
     continue_on_error: bool,
@@ -328,12 +402,26 @@ def run_eval(
             print(f"\n[{experiment}] {case['id']}: skipped, loaded from checkpoint.")
         return skipped_results, aggregate_results(skipped_results)
 
-    config = experiment_config(DEFAULT_CONFIG, experiment)
+    config = experiment_config(base_config, experiment)
     if candidate_k is not None:
         config = replace(config, retrieval_candidate_k=candidate_k)
     judge = None
     if enable_judge:
-        judge = create_judge(True, model_name=judge_model or config.llm_model)
+        judge_config = resolve_judge_config(
+            provider=judge_provider or config.llm_provider,
+            model_name=judge_model or config.llm_model,
+            config=config,
+        )
+        judge = create_judge(
+            True,
+            provider=judge_config["provider"],
+            model_name=judge_config["model_name"],
+            base_url=judge_config["base_url"],
+            api_key_file=judge_config["api_key_file"],
+            thinking_enabled=judge_config["thinking_enabled"],
+            max_retries=judge_config["max_retries"],
+            timeout_seconds=judge_config["timeout_seconds"],
+        )
 
     rag_system = RecipeRAGSystem(
         config=config,
@@ -573,6 +661,10 @@ def eval_config_snapshot(config: RAGConfig) -> Dict[str, Any]:
         "embedding_provider": config.embedding_provider,
         "embedding_model": config.embedding_model,
         "qdrant_collection_name": config.qdrant_collection_name,
+        "llm_provider": config.llm_provider,
+        "llm_model": config.llm_model,
+        "llm_base_url": config.llm_base_url,
+        "llm_thinking_enabled": config.llm_thinking_enabled,
     }
 
 

@@ -32,18 +32,27 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 API_KEY_FILE = Path(__file__).parent / "api_key.txt"
+DEEPSEEK_API_KEY_FILE = Path(__file__).parent / "deepseek_api_key.txt"
 
 
-def has_moonshot_api_key() -> bool:
-    if os.getenv("MOONSHOT_API_KEY"):
+def has_llm_api_key(config: RAGConfig) -> bool:
+    if config.llm_provider == "moonshot":
+        return has_api_key("MOONSHOT_API_KEY", Path(config.llm_api_key_file or API_KEY_FILE))
+    if config.llm_provider == "deepseek":
+        return has_api_key("DEEPSEEK_API_KEY", Path(config.llm_api_key_file or DEEPSEEK_API_KEY_FILE))
+    return False
+
+
+def has_api_key(env_name: str, key_file: Path) -> bool:
+    if os.getenv(env_name):
         return True
-    if not API_KEY_FILE.exists():
+    if not key_file.exists():
         return False
 
-    content = API_KEY_FILE.read_text(encoding="utf-8").strip()
+    content = key_file.read_text(encoding="utf-8").strip()
     if not content or "请在这里填写" in content:
         return False
-    if content.startswith("MOONSHOT_API_KEY="):
+    if content.startswith(f"{env_name}="):
         content = content.split("=", 1)[1].strip().strip('"').strip("'")
     return bool(content)
 
@@ -80,7 +89,9 @@ class RecipeRAGSystem:
         if not Path(self.config.data_path).exists():
             raise FileNotFoundError(f"数据路径不存在: {self.config.data_path}")
 
-        if require_api_key and not has_moonshot_api_key():
+        if require_api_key and not has_llm_api_key(self.config):
+            if self.config.llm_provider == "deepseek":
+                raise ValueError("请设置 DEEPSEEK_API_KEY 环境变量，或在 code/deepseek_api_key.txt 中填写。")
             raise ValueError("请设置 MOONSHOT_API_KEY 环境变量，或在 code/api_key.txt 中填写。")
 
     def initialize_system(self, include_generation: bool = True, include_index: bool = True):
@@ -120,7 +131,13 @@ class RecipeRAGSystem:
 
         if include_generation:
             self.generation_module = GenerationIntegrationModule(
+                provider=self.config.llm_provider,
                 model_name=self.config.llm_model,
+                base_url=self.config.llm_base_url,
+                api_key_file=self.config.llm_api_key_file,
+                timeout_seconds=self.config.llm_timeout_seconds,
+                max_retries=self.config.llm_max_retries,
+                thinking_enabled=self.config.llm_thinking_enabled,
                 max_tokens=self.config.max_tokens,
                 context_max_chars=self.config.context_max_chars,
                 context_assembly_config=self._create_context_assembly_config(),
@@ -436,6 +453,11 @@ def main():
     parser.add_argument("--show-context", action="store_true", help="Print retrieved context before the answer.")
     parser.add_argument("--retrieval-mode", choices=["basic", "enhanced"], default=None, help="Retrieval mode for --ask.")
     parser.add_argument("--no-rerank", action="store_true", help="Disable rerank for enhanced retrieval.")
+    parser.add_argument("--llm-provider", choices=["moonshot", "deepseek"], default=None, help="LLM provider for answer generation.")
+    parser.add_argument("--llm-model", default=None, help="LLM model name. Defaults to provider-specific config.")
+    parser.add_argument("--llm-base-url", default=None, help="OpenAI-compatible LLM API base URL.")
+    parser.add_argument("--llm-api-key-file", default=None, help="Local ignored API key file for the selected LLM provider.")
+    parser.add_argument("--llm-thinking", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable provider thinking mode when supported.")
     parser.add_argument("--no-stream", action="store_true", help="Disable streaming output for --ask.")
     parser.add_argument("--limit", type=int, default=None, help="Limit the number of PDF files to process.")
     parser.add_argument("--offset", type=int, default=0, help="Skip this many matched PDF files before processing.")
@@ -447,10 +469,12 @@ def main():
         help="Docling parser mode. Defaults to config parser_mode.",
     )
     args = parser.parse_args()
+    config = build_runtime_config(args)
 
     try:
         if args.build_index or args.no_index:
             rag_system = RecipeRAGSystem(
+                config=config,
                 require_api_key=False,
                 limit=args.limit,
                 offset=args.offset,
@@ -465,6 +489,7 @@ def main():
 
         if args.ask:
             rag_system = RecipeRAGSystem(
+                config=config,
                 require_api_key=True,
                 limit=args.limit,
                 offset=args.offset,
@@ -492,6 +517,7 @@ def main():
             return
 
         rag_system = RecipeRAGSystem(
+            config=config,
             require_api_key=True,
             limit=args.limit,
             offset=args.offset,
@@ -502,6 +528,28 @@ def main():
     except Exception as exc:
         logger.error("系统运行出错: %s", exc)
         print(f"系统错误: {exc}")
+
+
+def build_runtime_config(args: argparse.Namespace) -> RAGConfig:
+    config = DEFAULT_CONFIG
+    updates = {}
+    if args.llm_provider:
+        updates["llm_provider"] = args.llm_provider
+        if args.llm_provider == "deepseek" and args.llm_model is None:
+            updates["llm_model"] = "deepseek-v4-flash"
+        if args.llm_provider == "deepseek" and args.llm_base_url is None:
+            updates["llm_base_url"] = "https://api.deepseek.com"
+        if args.llm_provider == "deepseek" and args.llm_api_key_file is None:
+            updates["llm_api_key_file"] = str(DEEPSEEK_API_KEY_FILE)
+    if args.llm_model:
+        updates["llm_model"] = args.llm_model
+    if args.llm_base_url:
+        updates["llm_base_url"] = args.llm_base_url
+    if args.llm_api_key_file:
+        updates["llm_api_key_file"] = args.llm_api_key_file
+    if args.llm_thinking is not None:
+        updates["llm_thinking_enabled"] = args.llm_thinking
+    return replace(config, **updates) if updates else config
 
 
 if __name__ == "__main__":
